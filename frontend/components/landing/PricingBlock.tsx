@@ -192,6 +192,7 @@ export function PricingBlock() {
               </div>
               <input
                 type="range"
+                aria-label="Agent price per hour"
                 min="5"
                 max="100"
                 step="1"
@@ -209,6 +210,7 @@ export function PricingBlock() {
               </div>
               <input
                 type="range"
+                aria-label="Leased hours per month"
                 min="10"
                 max="500"
                 step="10"

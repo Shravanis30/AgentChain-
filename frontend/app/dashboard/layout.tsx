@@ -47,6 +47,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   }
 
   const navItems = [
+    { name: 'Task History', shortName: 'Tasks', href: '/dashboard/tasks', icon: FileText },
     { name: 'My Agents', shortName: 'Agents', href: '/dashboard', icon: Bot },
     { name: 'Deploy Workspace', shortName: 'Deploy', href: '/dashboard/deploy', icon: PlusCircle },
     { name: 'My Workspaces', shortName: 'Workspaces', href: '/dashboard/workspaces', icon: Server },
@@ -57,7 +58,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     { name: 'Billing & Invoices', shortName: 'Billing', href: '/dashboard/billing', icon: FileText },
   ];
 
-  const activeItem = navItems.find((item) => item.href === pathname) || navItems[0];
+  const activeItem = navItems.find((item) => item.href === pathname) || navItems.find((item) => item.href === '/dashboard')!;
 
   return (
     <div className="min-h-screen pt-16 sm:pt-20 pb-24 md:pb-8 bg-slate-50 dark:bg-slate-950 transition-colors duration-300">

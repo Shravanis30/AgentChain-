@@ -142,19 +142,6 @@ export function DeployForm({ onDeployed }: DeployFormProps) {
     }
   };
 
-  const handleConnectDevGitHub = async () => {
-    setIsConnectingGitHub(true);
-    setDeployError(null);
-    try {
-      await api.connectDevGitHub();
-      await loadGitHub();
-    } catch (err: any) {
-      setDeployError(err?.message || 'Failed to connect test GitHub account.');
-    } finally {
-      setIsConnectingGitHub(false);
-    }
-  };
-
   const handleConnectGitHubApp = async () => {
     setIsConnectingGitHub(true);
     try {
@@ -617,15 +604,6 @@ export function DeployForm({ onDeployed }: DeployFormProps) {
               </div>
 
               <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={handleConnectDevGitHub}
-                  disabled={isConnectingGitHub}
-                  className="w-full sm:w-auto px-5 py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-mono text-xs font-bold shadow-lg shadow-cyan-500/20 transition-all flex items-center justify-center space-x-2 min-h-[44px]"
-                >
-                  <Sparkles className="w-4 h-4" />
-                  <span>{isConnectingGitHub ? 'Connecting...' : 'Quick Connect (Dev Repositories)'}</span>
-                </button>
 
                 <button
                   type="button"

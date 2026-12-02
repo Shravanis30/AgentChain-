@@ -753,6 +753,7 @@ class GitHubInstallation(Base):
     github_username: Mapped[Optional[str]] = mapped_column(String(100), nullable=True) # backwards compatibility alias
     access_token: Mapped[Optional[str]] = mapped_column(Text, nullable=True) # deprecated legacy token
     avatar_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     user: Mapped["User"] = relationship("User", lazy="selectin")

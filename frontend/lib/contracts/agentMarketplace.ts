@@ -147,7 +147,7 @@ export const WORKSPACE_RENTAL_ESCROW_ABI = [
 ] as const;
 
 export function getExplorerTxUrl(txHash: string, chainId: number = 80002): string {
-  if (!txHash) return '#';
+  if (!txHash || chainId === 31337) return '#';
   if (chainId === 137) {
     return `https://polygonscan.com/tx/${txHash}`;
   }

@@ -3,17 +3,19 @@
 import React, { useState, useEffect } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { ConnectButton as RainbowConnectButton } from '@rainbow-me/rainbowkit';
-import { useAccount, useChainId, useSignMessage } from 'wagmi';
+import { useAccount, useChainId, useSignMessage, useSwitchChain } from 'wagmi';
 import { useAuth } from '@/hooks/useAuth';
 import { Wallet, LogOut, ShieldCheck, UserCheck, Loader2, AlertCircle, Pencil } from 'lucide-react';
 import { EditProfileModal } from '@/components/wallet/EditProfileModal';
+import { addLocalSettlementNetwork, settlementChain } from '@/lib/wagmi-config';
 
 export function ConnectButton() {
   const router = useRouter();
   const pathname = usePathname();
-  const { address, isConnected } = useAccount();
+  const { address, isConnected, connector } = useAccount();
   const chainId = useChainId();
   const { signMessageAsync } = useSignMessage();
+  const { switchChainAsync, isPending: isSwitching } = useSwitchChain();
   const { user, roles, isAuthenticated, isLoading: authLoading, loginWithSIWE, logout, error, clearError } = useAuth();
 
   const [signing, setSigning] = useState<boolean>(false);
@@ -106,12 +108,26 @@ export function ConnectButton() {
 
           // Case 2: Chain Unsupported
           if (chain.unsupported) {
+            const localDemo = settlementChain.id === 31337;
             return (
               <button
-                onClick={openChainModal}
+                disabled={isSwitching}
+                onClick={async () => {
+                  if (!localDemo) {
+                    openChainModal();
+                    return;
+                  }
+                  setSiweError(null);
+                  try {
+                    await addLocalSettlementNetwork(connector);
+                    await switchChainAsync({ chainId: settlementChain.id });
+                  } catch {
+                    setSiweError('Approve the network change in your wallet and make sure AgentChain Local is selected.');
+                  }
+                }}
                 className="px-3.5 py-2 rounded-lg bg-rose-500/20 text-rose-400 border border-rose-500/40 text-xs font-bold font-mono hover:bg-rose-500/30 transition-colors"
               >
-                Wrong Network
+                {localDemo ? (isSwitching ? 'Switching network…' : 'Switch to AgentChain Local') : 'Wrong Network'}
               </button>
             );
           }

@@ -15,7 +15,14 @@ TEST_DB_URL = "sqlite+aiosqlite:///:memory:"
 
 @pytest_asyncio.fixture
 async def test_app_client(monkeypatch):
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-key-for-unit-tests")
+    from backend.agent_engine.llm_providers import llm_provider_factory
+
+    class DeterministicTestProvider:
+        async def generate_response(self, **_arguments):
+            return {"output_text": "[Deterministic test provider] Workflow output",
+                    "total_tokens": 0, "cost_usdc": 0}
+
+    monkeypatch.setattr(llm_provider_factory, "get_provider", lambda _name: DeterministicTestProvider())
     engine = create_async_engine(TEST_DB_URL, poolclass=StaticPool, connect_args={"check_same_thread": False}, echo=False)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -84,6 +91,23 @@ async def test_end_to_end_agent_marketplace_and_task_flow(test_app_client: Async
     assert create_agent_resp.status_code == 200
     agent_id = create_agent_resp.json()["agent_id"]
 
+    rental = await test_app_client.post(
+        f"/api/v1/workspaces/{agent_id}/rent", headers=dev_headers, json={"duration_hours": 24}
+    )
+    assert rental.status_code == 503
+    settlement = await test_app_client.post(
+        f"/api/v1/workspaces/leases/{agent_id}/settle", headers=dev_headers
+    )
+    assert settlement.status_code == 503
+    leases = await test_app_client.get("/api/v1/workspaces/leases/my", headers=dev_headers)
+    assert leases.status_code == 200 and leases.json() == []
+
+    profile = await test_app_client.get(f"/api/v1/agents/{agent_id}", headers=dev_headers)
+    version_id = profile.json()["current_version"]["id"]
+    build = await test_app_client.get(f"/api/v1/agents/{agent_id}/versions/{version_id}/build", headers=dev_headers)
+    assert build.status_code == 200
+    assert build.json()["status"] == "PROMPT_ONLY"
+
     # 3. Validate Agent Security
     val_resp = await test_app_client.post(f"/api/v1/agents/{agent_id}/validate", headers=dev_headers)
     assert val_resp.status_code == 200
@@ -126,23 +150,11 @@ async def test_end_to_end_agent_marketplace_and_task_flow(test_app_client: Async
     assert t_detail["status"] == "COMPLETED"
     assert t_detail["proof_of_task_hash"].startswith("0x")
 
-    # 7. Check Developer Financial Summary (85% of $2.00 = $1.70)
+    # A completed workflow without funded escrow creates no spendable credit.
     fin_resp = await test_app_client.get("/api/v1/financial/summary", headers=dev_headers)
     assert fin_resp.status_code == 200
-    fin_data = fin_resp.json()
-    assert fin_data["available_balance_usdc"] >= 1.70
-
-    # 8. Request Developer Withdrawal
-    with_resp = await test_app_client.post("/api/v1/financial/withdraw", headers=dev_headers, json={
-        "destination_wallet": "0x71C7656EC7ab88b098defB751B7401B5f6d8976F",
-        "amount_usdc": 1.00
-    })
-    assert with_resp.status_code == 200
-    assert with_resp.json()["withdrawal_status"] == "PENDING"
-
-    # 9. Verify Remaining Balance
-    fin_after_resp = await test_app_client.get("/api/v1/financial/summary", headers=dev_headers)
-    assert fin_after_resp.json()["available_balance_usdc"] == pytest.approx(0.70, 0.01)
+    assert fin_resp.json()["available_balance_usdc"] == 0
+    assert "[Deterministic test provider]" in t_detail["final_output"]
 
 @pytest.mark.asyncio
 async def test_rbac_unauthorized_rejection(test_app_client: AsyncClient):

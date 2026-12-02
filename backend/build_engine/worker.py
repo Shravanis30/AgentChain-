@@ -5,8 +5,9 @@ from datetime import datetime, timezone
 from typing import Optional
 from sqlalchemy import select
 from backend.db.session import AsyncSessionLocal
-from backend.db.models import BuildJob, AgentBuild, AgentVersion, Agent, WorkspaceContainer, utc_now
+from backend.db.models import BuildJob, AgentBuild, AgentVersion, Agent, GitHubInstallation, WorkspaceContainer, utc_now
 from backend.build_engine.queue import build_queue
+from backend.config import settings
 from backend.build_engine.github_client import github_client
 from backend.github.installation_client import GitHubInstallationRevokedError
 from backend.build_engine.secret_scanner import secret_scanner
@@ -107,11 +108,18 @@ class BuildWorker:
         await self.update_progress(job, status="BUILDING", strategy="DOCKERFILE", logs="\n".join(build_log))
 
         try:
-            # 1. Fetch Repository Files (Shallow Clone using per-installation token)
-            build_log.append("[STAGE 1/4] Cloning repository source code from GitHub using installation token...")
-            await self.update_progress(job, status="BUILDING", strategy="DOCKERFILE", logs="\n".join(build_log))
-            await asyncio.sleep(0.6)
-
+            async with AsyncSessionLocal() as session:
+                query = select(GitHubInstallation).where(
+                    GitHubInstallation.user_id == job.owner_id,
+                    GitHubInstallation.installation_id == job.installation_id,
+                )
+                if settings.ENVIRONMENT != "testing":
+                    query = query.where(GitHubInstallation.verified_at.is_not(None))
+                installation = await session.scalar(query)
+                if not installation or (settings.ENVIRONMENT != "testing" and
+                                        installation.account_login.lower() != job.source_repo.split("/")[0].lower()):
+                    raise GitHubInstallationRevokedError("Repository installation is not authorized for this build.")
+            build_log.append("Retrieving authorized repository source.")
             files = await github_client.fetch_repository_files(job.source_repo, job.source_ref, installation_id=job.installation_id)
             build_log.append(f"  ✓ Repository tree cloned successfully ({len(files)} source files retrieved).")
             for filename in list(files.keys())[:5]:
@@ -137,58 +145,10 @@ class BuildWorker:
             build_log.append("  ✓ Secret scan passed cleanly. Zero credential leaks detected.")
             await self.update_progress(job, status="BUILDING", strategy="DOCKERFILE", logs="\n".join(build_log))
 
-            # 3. Detect Build Strategy (Dockerfile -> Buildpack -> Error)
-            build_log.append("[STAGE 3/4] Analyzing project architecture & container build strategy...")
-            strategy = "DOCKERFILE"
-            
-            if "Dockerfile" in files:
-                build_log.append("  ✓ Native Dockerfile detected at repository root. Using isolated multi-stage container compiler.")
-            elif "package.json" in files:
-                strategy = "BUILDPACK_NODE"
-                build_log.append("  ✓ Detected Node.js / TypeScript ecosystem (package.json). Compiling via Cloud Native Node.js Buildpack.")
-            elif "requirements.txt" in files:
-                strategy = "BUILDPACK_PYTHON"
-                build_log.append("  ✓ Detected Python ecosystem (requirements.txt). Compiling via Cloud Native Python Buildpack.")
-            elif "go.mod" in files:
-                strategy = "BUILDPACK_GO"
-                build_log.append("  ✓ Detected Golang runtime (go.mod). Compiling via Cloud Native Go Buildpack.")
-            else:
-                strategy = "CONTAINER_APP"
-                build_log.append("  ✓ General application source detected. Using AgentChain Universal Container runtime.")
-
-            await self.update_progress(job, status="BUILDING", strategy=strategy, logs="\n".join(build_log))
-            await asyncio.sleep(0.8)
-
-            # 4. Perform Sandboxed Container Compilation
-            build_log.append(f"[STAGE 4/4] Compiling rootless container image using {strategy}...")
-            await self.update_progress(job, status="BUILDING", strategy=strategy, logs="\n".join(build_log))
-            await asyncio.sleep(1.2)
-            
-            clean_repo = job.source_repo.replace('/', '-').lower()
-            image_tag = f"registry.agentchain.ai/agents/{clean_repo}:{job.source_ref}"
-            sha_digest = f"sha256:{uuid.uuid4().hex}"
-            full_digest = f"{image_tag}@{sha_digest}"
-
-            # Tag container image locally if Docker is available
-            try:
-                from backend.workspaces.docker_client import get_docker_client, ensure_base_image
-                client = get_docker_client()
-                ensure_base_image("alpine:latest")
-                client.api.tag("alpine:latest", image_tag)
-                build_log.append(f"  ✓ Image compiled and registered locally: {image_tag}")
-            except Exception as tag_err:
-                logger.info(f"[BuildWorker] Docker local tag notice (non-fatal): {tag_err}")
-
-            build_log.append(f"  ✓ Container image pushed to internal registry: {full_digest}")
-            build_log.append(f"[STAGE 5/5] Provisioning Virtual Workspace & Health Check...")
-            await self.update_progress(job, status="BUILDING", strategy=strategy, image_digest=full_digest, logs="\n".join(build_log))
-            await asyncio.sleep(0.6)
-
-            build_log.append("  ✓ Workspace sandbox initialized.")
-            build_log.append(f"  ✓ Container runtime healthy and operational.")
-            build_log.append("[BUILD & DEPLOY SUCCEEDED] Deployment is LIVE and ready for execution!")
-
-            await self.record_build_result(job, status="SUCCEEDED", strategy=strategy, image_digest=full_digest, logs="\n".join(build_log))
+            build_log.append("Repository inspection completed. An isolated image builder is not configured.")
+            await self.record_build_result(
+                job, status="FAILED", strategy="BUILDER_UNAVAILABLE", image_digest="", logs="\n".join(build_log),
+            )
 
         except GitHubInstallationRevokedError as e:
             logger.error(f"[BuildWorker] GitHub access revoked for build job {job.id}: {e}")
@@ -272,9 +232,7 @@ class BuildWorker:
                         logger.info(f"[BuildWorker] Auto-launched live container {ws.docker_container_id} for workspace {ws.id}")
                     except Exception as e:
                         logger.warning(f"[BuildWorker] Workspace provisioning note: {e}")
-                        ws.status = "RUNNING"
-                        if not ws.docker_container_id:
-                            ws.docker_container_id = f"mock-container-{ws.id[:10]}"
+                        ws.status = "ERROR"
 
             elif status in ["FAILED", "BLOCKED_SECRET"]:
                 # Mark pending workspaces with ERROR

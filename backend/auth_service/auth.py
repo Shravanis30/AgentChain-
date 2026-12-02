@@ -86,7 +86,10 @@ class AuthService:
     async def verify_jwt_token(token: str) -> Optional[Dict[str, Any]]:
         """Verifies JWT signature, expiration, and Redis token revocation blacklist."""
         try:
-            payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+            payload = jwt.decode(
+                token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM],
+                issuer="agentchain.ai", options={"require": ["exp", "sub", "jti", "iss"]},
+            )
             if payload.get("exp", 0) < time.time():
                 return None
 
@@ -285,6 +288,9 @@ class AuthService:
 
         if wallet:
             user = wallet.user
+            wallet.chain_id = chain_id
+            wallet.is_verified = True
+            wallet.verified_at = now
         else:
             user = User(
                 full_name=f"User {clean_wallet[:6]}...{clean_wallet[-4:]}",

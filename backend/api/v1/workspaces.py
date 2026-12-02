@@ -22,7 +22,6 @@ from backend.db.models import (
 from backend.auth_service.rbac import get_current_user
 from backend.workspaces.lifecycle import lifecycle_manager, TIER_RESOURCE_LIMITS
 from backend.build_engine.queue import build_queue
-from backend.financial.ledger import ledger_service
 
 logger = logging.getLogger("agentchain.api.workspaces")
 
@@ -171,10 +170,10 @@ async def create_workspace(
 
         except Exception as e:
             logger.error(f"Failed to launch Docker workspace container: {e}")
-            ws_obj.status = "RUNNING"  # Soft fallback for local environments
-            ws_obj.docker_container_id = f"mock-container-{ws_id[:8]}"
+            ws_obj.status = "ERROR"
             await db.commit()
             await db.refresh(ws_obj)
+            raise HTTPException(status_code=503, detail=f"Workspace {ws_id} could not start in Docker.") from e
 
     return WorkspaceResponse(
         id=ws_obj.id,
@@ -508,92 +507,7 @@ async def rent_workspace(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    """Initiate a workspace lease rental (triggers 98% owner / 2% treasury fee calculation)."""
-    stmt = select(WorkspaceContainer).where(WorkspaceContainer.id == workspace_id)
-    res = await db.execute(stmt)
-    w = res.scalar_one_or_none()
-
-    if not w:
-        # Check if workspace_id was passed as an agent_id
-        agent_stmt = select(Agent).where(Agent.id == workspace_id)
-        agent_res = await db.execute(agent_stmt)
-        agent = agent_res.scalar_one_or_none()
-        if agent:
-            # Look for existing running workspace container for this agent
-            ws_agent_stmt = select(WorkspaceContainer).where(WorkspaceContainer.agent_id == agent.id).order_by(WorkspaceContainer.created_at.desc())
-            ws_agent_res = await db.execute(ws_agent_stmt)
-            w = ws_agent_res.scalars().first()
-
-            if not w:
-                # Auto-provision dedicated container runtime instance for this agent lease
-                new_ws_id = str(uuid.uuid4())
-                rate_val = float(agent.price_per_call_usdc or 15.0)
-                tier_info = TIER_RESOURCE_LIMITS.get("MEDIUM", {"mem_mb": 1024})
-                w = WorkspaceContainer(
-                    id=new_ws_id,
-                    owner_id=agent.owner_id,
-                    agent_id=agent.id,
-                    resource_tier="MEDIUM",
-                    pricing_mode="PER_HOUR",
-                    rate_usdc=rate_val,
-                    status="RUNNING",
-                    docker_container_id=f"lease-runtime-{new_ws_id[:8]}",
-                    ram_usage_mb=tier_info["mem_mb"],
-                    cpu_usage_percent=1.2,
-                    uptime_seconds=60
-                )
-                db.add(w)
-                await db.flush()
-        else:
-            raise HTTPException(status_code=404, detail="Workspace or Agent target not found.")
-
-    gross = float(w.rate_usdc) * payload.duration_hours
-    dev_85 = round(gross * 0.85, 4)
-    platform_10 = round(gross * 0.10, 4)
-    dao_5 = round(gross * 0.05, 4)
-
-    lease = WorkspaceLease(
-        id=str(uuid.uuid4()),
-        workspace_id=w.id,
-        renter_id=current_user.id,
-        duration_hours=payload.duration_hours,
-        gross_amount_usdc=gross,
-        platform_fee_2percent=platform_10,
-        platform_fee_10percent=platform_10,
-        dao_fee_5percent=dao_5,
-        developer_payout_85percent=dev_85,
-        net_owner_payout=dev_85,
-        tx_hash=payload.tx_hash,
-        status="ESCROW_LOCKED"
-    )
-    db.add(lease)
-    await db.commit()
-    await db.refresh(lease)
-
-    agent_obj = await db.get(Agent, w.agent_id) if w.agent_id else None
-    owner_obj = await db.get(User, w.owner_id) if w.owner_id else None
-
-    return LeaseResponse(
-        id=lease.id,
-        workspace_id=lease.workspace_id,
-        workspace_name=w.docker_container_id,
-        agent_name=agent_obj.name if agent_obj else "Dedicated Agent",
-        renter_id=lease.renter_id,
-        renter_email=current_user.email,
-        owner_id=w.owner_id,
-        owner_name=owner_obj.full_name if owner_obj else None,
-        duration_hours=lease.duration_hours,
-        gross_amount_usdc=gross,
-        developer_payout_85percent=dev_85,
-        platform_fee_10percent=platform_10,
-        dao_fee_5percent=dao_5,
-        platform_fee_2percent=platform_10,
-        net_owner_payout=dev_85,
-        tx_hash=lease.tx_hash,
-        status=lease.status,
-        created_at=lease.created_at.isoformat() if lease.created_at else "",
-        settled_at=lease.settled_at.isoformat() if lease.settled_at else None
-    )
+    raise HTTPException(status_code=503, detail="Workspace rental checkout requires verified on-chain lease settlement. Use Hire & Run for an escrow-backed agent task.")
 
 
 @router.get("/leases/my", response_model=List[LeaseResponse])
@@ -661,73 +575,4 @@ async def settle_workspace_lease(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    """
-    Called when the user confirms the task/workspace execution is OK.
-    Releases locked escrow:
-    - 85% to Workspace Owner (Developer)
-    - 10% to Platform Treasury
-    - 5% to DAO Governance Pool
-    """
-    lease = await db.get(WorkspaceLease, lease_id)
-    if not lease:
-        raise HTTPException(status_code=404, detail="Workspace lease not found.")
-
-    ws = await db.get(WorkspaceContainer, lease.workspace_id)
-    is_renter = lease.renter_id == current_user.id
-    is_owner = ws and ws.owner_id == current_user.id
-    is_admin = getattr(current_user, "role", "") in ["ADMIN", "SUPER_ADMIN"]
-
-    if not (is_renter or is_owner or is_admin):
-        raise HTTPException(status_code=403, detail="Not authorized to settle this lease escrow.")
-
-    if lease.status in ["SETTLED", "COMPLETED"]:
-        raise HTTPException(status_code=400, detail="Escrow for this workspace lease is already settled.")
-
-    gross = float(lease.gross_amount_usdc)
-    dev_85 = round(gross * 0.85, 4)
-    plat_10 = round(gross * 0.10, 4)
-    dao_5 = round(gross * 0.05, 4)
-
-    lease.status = "SETTLED"
-    lease.settled_at = utc_now()
-    lease.developer_payout_85percent = dev_85
-    lease.platform_fee_10percent = plat_10
-    lease.dao_fee_5percent = dao_5
-    lease.net_owner_payout = dev_85
-
-    owner_id = ws.owner_id if ws else current_user.id
-    await ledger_service.record_workspace_lease_settlement(
-        session=db,
-        lease_id=lease.id,
-        developer_id=owner_id,
-        gross_amount_usdc=gross,
-        workspace_id=lease.workspace_id
-    )
-
-    await db.commit()
-    await db.refresh(lease)
-
-    agent_obj = await db.get(Agent, ws.agent_id) if ws and ws.agent_id else None
-    owner_obj = await db.get(User, ws.owner_id) if ws and ws.owner_id else None
-
-    return LeaseResponse(
-        id=lease.id,
-        workspace_id=lease.workspace_id,
-        workspace_name=ws.docker_container_id if ws else None,
-        agent_name=agent_obj.name if agent_obj else "Dedicated Agent",
-        renter_id=lease.renter_id,
-        renter_email=current_user.email,
-        owner_id=ws.owner_id if ws else None,
-        owner_name=owner_obj.full_name if owner_obj else None,
-        duration_hours=lease.duration_hours,
-        gross_amount_usdc=gross,
-        developer_payout_85percent=dev_85,
-        platform_fee_10percent=plat_10,
-        dao_fee_5percent=dao_5,
-        platform_fee_2percent=plat_10,
-        net_owner_payout=dev_85,
-        tx_hash=lease.tx_hash,
-        status=lease.status,
-        created_at=lease.created_at.isoformat() if lease.created_at else "",
-        settled_at=lease.settled_at.isoformat() if lease.settled_at else None
-    )
+    raise HTTPException(status_code=503, detail="Workspace lease settlement requires on-chain confirmation.")

@@ -1,6 +1,7 @@
+import asyncio
 import os
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI, Request, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -8,6 +9,8 @@ from fastapi.responses import FileResponse, PlainTextResponse, JSONResponse
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST, Counter, Histogram
 
 from backend.config import settings
+from backend.blockchain.indexer import indexer_service
+from backend.auth_service.redis_client import redis_service
 from backend.db.session import init_db, async_session_factory
 from backend.db.bootstrap import bootstrap_roles_and_permissions
 from backend.routers import auth, agents, marketplace, tasks, financial, admin, websockets
@@ -21,6 +24,7 @@ except Exception:
     REQUEST_COUNT = REGISTRY._names_to_collectors.get("agentchain_http_requests_total")
     REQUEST_LATENCY = REGISTRY._names_to_collectors.get("agentchain_http_request_duration_seconds")
 
+from backend.orchestrator.worker import worker_daemon
 from backend.workspaces.poller import workspace_poller
 from backend.build_engine.worker import build_worker
 
@@ -32,11 +36,20 @@ async def lifespan(app: FastAPI):
         await bootstrap_roles_and_permissions(session)
     await workspace_poller.start()
     await build_worker.start()
+    if settings.ORCHESTRATION_WORKER_ENABLED and settings.ENVIRONMENT != "testing":
+        await worker_daemon.start()
+    indexer = asyncio.create_task(indexer_service.run_loop()) if settings.BLOCKCHAIN_INDEXER_ENABLED else None
     try:
         yield
     finally:
+        if indexer is not None:
+            indexer.cancel()
+            with suppress(asyncio.CancelledError):
+                await indexer
+        await worker_daemon.stop()
         await build_worker.stop()
         await workspace_poller.stop()
+        await redis_service.close()
 
 
 app = FastAPI(
@@ -64,13 +77,9 @@ async def http_exception_handler(request: Request, exc: HTTPException):
     )
 
 # CORS Configuration
-allow_origins = settings.CORS_ORIGINS
-if settings.ENVIRONMENT != "production":
-    allow_origins = ["*"]
-
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=allow_origins,
+    allow_origins=settings.CORS_ORIGINS,
     allow_origin_regex=r"http://(localhost|127\.0\.0\.1)(:\d+)?" if settings.ENVIRONMENT != "production" else None,
     allow_credentials=True,
     allow_methods=["*"],
@@ -128,7 +137,7 @@ def serve_index():
         "status": "online",
         "docs": "/docs",
         "version": settings.VERSION,
-        "frontend": "Next.js frontend available at http://localhost:3000 (cd frontend && npm run dev)"
+        "frontend": settings.FRONTEND_URL
     }
 
 @app.get("/agentchain_architecture.svg", include_in_schema=False)

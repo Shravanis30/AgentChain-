@@ -1,5 +1,32 @@
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
+export interface EscrowHistoryEntry {
+  id: string;
+  task_id: string;
+  title: string;
+  role: 'buyer' | 'developer';
+  status: string;
+  chain_id: number;
+  amount_usdc: number;
+  deposit_tx_hash?: string | null;
+  settlement_tx_hash?: string | null;
+  refund_tx_hash?: string | null;
+  created_at: string;
+}
+
+export interface TaskEscrow {
+  identifier: `0x${string}`;
+  contract_address: `0x${string}`;
+  developer_wallet: `0x${string}`;
+  client_wallet: `0x${string}`;
+  chain_id: number;
+  status: string;
+  amount_usdc: number;
+  deposit_tx_hash?: string | null;
+  settlement_tx_hash?: string | null;
+  refund_tx_hash?: string | null;
+}
+
 export interface UserProfile {
   id: string;
   email: string | null;
@@ -9,9 +36,10 @@ export interface UserProfile {
   permissions: string[];
   wallets: Array<{
     id: string;
-    wallet_address: string;
+    address: string;
     chain_id: number;
     is_primary: boolean;
+    is_verified?: boolean;
   }>;
   created_at: string;
 }
@@ -75,7 +103,8 @@ export async function apiFetch<T>(
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const url = endpoint.startsWith('http') ? endpoint : `${API_BASE_URL}${endpoint}`;
+  if (!endpoint.startsWith('/') || endpoint.startsWith('//')) throw new Error('Invalid API endpoint.');
+  const url = `${API_BASE_URL}${endpoint}`;
 
   const response = await fetch(url, {
     ...options,
@@ -88,7 +117,10 @@ export async function apiFetch<T>(
     if (response.status === 401 && token) {
       removeToken();
     }
-    const errorMsg = data.detail || data.message || `API request failed with status ${response.status}`;
+    const details = Array.isArray(data.detail)
+      ? data.detail.map((item: { msg?: string }) => item.msg).filter(Boolean).join(' · ')
+      : data.detail;
+    const errorMsg = details || data.message || `API request failed with status ${response.status}`;
     throw new Error(errorMsg);
   }
 
@@ -263,13 +295,6 @@ export const api = {
     }
   },
 
-  rentWorkspace: async (workspaceId: string, durationHours: number, txHash?: string) => {
-    return apiFetch<any>(`/api/v1/workspaces/${workspaceId}/rent`, {
-      method: 'POST',
-      body: JSON.stringify({ duration_hours: durationHours, tx_hash: txHash }),
-    });
-  },
-
   getWorkspace: async (workspaceId: string) => {
     return apiFetch<any>(`/api/v1/workspaces/${workspaceId}`);
   },
@@ -281,9 +306,7 @@ export const api = {
   },
 
   stopWorkspace: async (workspaceId: string) => {
-    return apiFetch<any>(`/api/v1/workspaces/${workspaceId}/stop`, {
-      method: 'POST',
-    });
+    return apiFetch<any>(`/api/v1/workspaces/${workspaceId}/stop`, { method: 'POST' });
   },
 
   getMyWorkspaceLeases: async (): Promise<WorkspaceLeaseItem[]> => {
@@ -292,12 +315,6 @@ export const api = {
     } catch {
       return [];
     }
-  },
-
-  settleWorkspaceLease: async (leaseId: string): Promise<WorkspaceLeaseItem> => {
-    return apiFetch<WorkspaceLeaseItem>(`/api/v1/workspaces/leases/${leaseId}/settle`, {
-      method: 'POST',
-    });
   },
 
   claimTestnetFaucet: async (walletAddress: string) => {
@@ -312,30 +329,19 @@ export const api = {
 
   // GitHub Integration & Build Engine
   getGitHubInstallUrl: async (redirectPath: string = '/dashboard/settings/connected-accounts') => {
-    return apiFetch<{ install_url: string; state: string }>(`/api/v1/github/install?redirect_path=${encodeURIComponent(redirectPath)}`);
+    return apiFetch<{ install_url: string; state: string }>(`/api/v1/github/install?redirect_path=${encodeURIComponent(redirectPath)}`, { credentials: 'include' });
   },
 
-  connectDevGitHub: async () => {
-    return apiFetch<any>('/api/v1/github/connect-dev', { method: 'POST' });
-  },
-
-  getGitHubRepos: async (): Promise<{
+  getGitHubRepos: async () => apiFetch<{
     connected: boolean;
     installations: any[];
-    repos: any[];
-  }> => {
-    try {
-      const data = await apiFetch<any>('/api/v1/github/repos');
-      if (typeof data === 'object' && 'connected' in data) {
-        return data;
-      }
-      if (Array.isArray(data)) {
-        return { connected: data.length > 0, installations: [], repos: data };
-      }
-      return { connected: false, installations: [], repos: [] };
-    } catch {
-      return { connected: false, installations: [], repos: [] };
-    }
+    repos: Array<{ full_name: string; default_branch: string; installation_id: string; id: string; name: string; owner: string; is_private: boolean; language?: string; updated_at: string }>;
+  }>('/api/v1/github/repos'),
+
+  getGitHubContents: (repository: string, ref: string, path: string) => {
+    const params = new URLSearchParams({ repository, ref, path });
+    return apiFetch<{ entries?: Array<{name: string; path: string; type: 'file' | 'dir'}>;
+      path?: string; text?: string | null }>(`/api/v1/github/contents?${params}`);
   },
 
   getGitHubInstallations: async () => {
@@ -425,15 +431,19 @@ export const api = {
 
   // Task & Multi-Agent Execution Operations
   submitTask: async (payload: {
+    idempotency_key?: string;
+    escrow_client_wallet?: string;
     title: string;
     user_prompt: string;
     budget_usdc: number;
     agent_version_id?: string;
     project_id?: string;
+    workflow_mode?: 'sequential' | 'single' | 'parallel' | 'fork_join';
   }) => {
     return apiFetch<{
       status: string;
       task_id: string;
+      escrow?: TaskEscrow | null;
       current_status: string;
       workflow_id?: string;
       total_nodes?: number;
@@ -445,6 +455,19 @@ export const api = {
     });
   },
 
+  listEscrowHistory: async () => apiFetch<EscrowHistoryEntry[]>('/api/v1/financial/escrows'),
+
+  listTasks: async () => apiFetch<Array<{
+    id: string;
+    title: string;
+    status: string;
+    steps_count: number;
+  }>>('/api/v1/tasks/my'),
+
+  cancelTask: async (taskId: string) => apiFetch<{ new_status: string }>(
+    `/api/v1/tasks/${encodeURIComponent(taskId)}/cancel`, { method: 'POST' }
+  ),
+
   getTask: async (taskId: string) => {
     return apiFetch<{
       id: string;
@@ -452,11 +475,14 @@ export const api = {
       user_prompt: string;
       status: string;
       budget_usdc: number;
+      escrow?: TaskEscrow | null;
       proof_of_task_hash?: string;
       final_output?: string;
+      error_message?: string;
       steps: Array<{
         id: string;
         step_order: number;
+        depends_on?: number[];
         domain: string;
         title: string;
         status: string;

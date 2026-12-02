@@ -9,7 +9,7 @@ import {
   useSwitchChain,
 } from 'wagmi';
 import { useConnectModal } from '@rainbow-me/rainbowkit';
-import { polygonAmoy } from 'wagmi/chains';
+import { settlementChain } from '@/lib/wagmi-config';
 import { motion } from 'framer-motion';
 import {
   Zap,
@@ -32,7 +32,6 @@ import {
   agentIdToBytes32,
   getExplorerTxUrl,
 } from '@/lib/contracts/agentMarketplace';
-import { parseGwei } from 'viem';
 import { api } from '@/lib/api-client';
 
 interface OnChainPublishButtonProps {
@@ -134,10 +133,10 @@ export function OnChainPublishButton({
     error: receiptError,
   } = useWaitForTransactionReceipt({
     hash: effectiveHash,
-    chainId: polygonAmoy.id,
+    chainId: settlementChain.id,
   });
 
-  const isCorrectNetwork = chainId === polygonAmoy.id;
+  const isCorrectNetwork = chainId === settlementChain.id;
 
   // Track Wagmi pending write state
   useEffect(() => {
@@ -154,10 +153,15 @@ export function OnChainPublishButton({
     }
   }, [txHashFromWagmi]);
 
-  // When transaction receipt is mined and confirmed on Polygon Amoy
+  // Finalize the marketplace listing after a successful registration receipt
   useEffect(() => {
     if (isChainConfirmed && activeTxHash && publishStep === 'confirming_on_chain') {
-      const confirmedBlock = Number(receiptData?.blockNumber || 0);
+      if (receiptData?.status !== 'success') {
+        setPublishStep('failed');
+        setErrorMessage('The on-chain registration transaction reverted.');
+        return;
+      }
+      const confirmedBlock = Number(receiptData.blockNumber);
       setBlockNumber(confirmedBlock);
       handleFinalizePublish(activeTxHash, confirmedBlock);
     }
@@ -167,7 +171,7 @@ export function OnChainPublishButton({
   useEffect(() => {
     if (receiptError && publishStep === 'confirming_on_chain') {
       setPublishStep('failed');
-      setErrorMessage(receiptError.message || 'Transaction execution reverted or failed on Polygon Amoy.');
+      setErrorMessage(receiptError.message || 'Transaction execution reverted or failed.');
     }
   }, [receiptError, publishStep]);
 
@@ -179,7 +183,7 @@ export function OnChainPublishButton({
       if (msg.includes('user rejected') || msg.includes('denied') || msg.includes('cancelled')) {
         setErrorMessage('Wallet signature was cancelled in your wallet. Click retry to sign again.');
       } else if (msg.includes('insufficient funds') || msg.includes('gas')) {
-        setErrorMessage('Insufficient testnet POL for gas fees on Polygon Amoy.');
+        setErrorMessage(`Insufficient ${settlementChain.nativeCurrency.symbol} for gas on ${settlementChain.name}.`);
       } else {
         setErrorMessage(wagmiWriteError.message || 'Transaction broadcast failed.');
       }
@@ -205,12 +209,12 @@ export function OnChainPublishButton({
     }
   };
 
-  const handleSwitchToAmoy = async () => {
+  const handleSwitchNetwork = async () => {
     try {
       setErrorMessage(null);
-      await switchChainAsync({ chainId: polygonAmoy.id });
+      await switchChainAsync({ chainId: settlementChain.id });
     } catch (err: any) {
-      setErrorMessage(err.message || 'Failed to switch network to Polygon Amoy.');
+      setErrorMessage(err.message || `Failed to switch network to ${settlementChain.name}.`);
     }
   };
 
@@ -227,9 +231,9 @@ export function OnChainPublishButton({
       return;
     }
 
-    // 2. Enforce Polygon Amoy Testnet (Chain ID 80002)
+    // Use the configured settlement network
     if (!isCorrectNetwork) {
-      await handleSwitchToAmoy();
+      await handleSwitchNetwork();
       return;
     }
 
@@ -243,8 +247,7 @@ export function OnChainPublishButton({
         abi: AGENT_MARKETPLACE_ABI,
         functionName: 'registerAgent',
         args: [formattedBytes32Id, versionHash, developerAddr],
-        maxPriorityFeePerGas: parseGwei('30'), // 30 Gwei (Polygon Amoy Bor min is 25 Gwei)
-        maxFeePerGas: parseGwei('120'), // 120 Gwei
+        chainId: settlementChain.id,
       });
       setActiveTxHash(hash);
       setPublishStep('confirming_on_chain');
@@ -255,14 +258,14 @@ export function OnChainPublishButton({
       if (msg.includes('user rejected') || msg.includes('denied') || msg.includes('cancelled')) {
         setErrorMessage('Wallet signature was cancelled in your wallet. Click retry to sign again.');
       } else if (msg.includes('insufficient funds') || (msg.includes('gas') && msg.includes('balance'))) {
-        setErrorMessage('Insufficient testnet POL for gas fees on Polygon Amoy.');
+        setErrorMessage(`Insufficient ${settlementChain.nativeCurrency.symbol} for gas on ${settlementChain.name}.`);
       } else {
         setErrorMessage(err?.shortMessage || err?.message || 'Transaction broadcast failed.');
       }
     }
   };
 
-  const explorerUrl = activeTxHash ? getExplorerTxUrl(activeTxHash, polygonAmoy.id) : '#';
+  const explorerUrl = activeTxHash ? getExplorerTxUrl(activeTxHash, settlementChain.id) : '#';
 
   return (
     <div className="p-6 sm:p-8 rounded-3xl glass-panel border border-slate-200 dark:border-slate-800 space-y-6 shadow-xl">
@@ -288,7 +291,7 @@ export function OnChainPublishButton({
                 }`}
               >
                 <Globe className="w-3.5 h-3.5" />
-                {isCorrectNetwork ? 'Polygon Amoy (80002)' : `Chain ${chainId}`}
+                {isCorrectNetwork ? `${settlementChain.name} (${settlementChain.id})` : `Chain ${chainId}`}
               </span>
               <span className="px-2.5 py-1 rounded-full bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/20 flex items-center gap-1.5">
                 <Wallet className="w-3.5 h-3.5" />
@@ -321,11 +324,11 @@ export function OnChainPublishButton({
         <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-xs font-mono flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
           <div className="flex items-center space-x-3">
             <AlertCircle className="w-5 h-5 shrink-0" />
-            <span>Connected to wrong network. Polygon Amoy Testnet (Chain ID 80002) is required.</span>
+            <span>Switch to {settlementChain.name} (chain {settlementChain.id}) to register the agent.</span>
           </div>
           <button
             type="button"
-            onClick={handleSwitchToAmoy}
+            onClick={handleSwitchNetwork}
             disabled={isSwitchingChain}
             className="px-4 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-700 dark:text-amber-300 font-bold flex items-center justify-center space-x-1.5 min-h-[44px] w-full sm:w-auto shrink-0"
           >
@@ -345,9 +348,9 @@ export function OnChainPublishButton({
           <div className="flex items-center space-x-3">
             <CheckCircle2 className="w-6 h-6 text-emerald-500 shrink-0" />
             <div>
-              <p className="font-bold text-sm">Agent Published On-Chain Successfully!</p>
+              <p className="font-bold text-sm">{activeTxHash ? 'On-chain registration confirmed' : 'Agent published to the marketplace'}</p>
               <p className="text-[11px] opacity-80">
-                Transaction mined in block #{blockNumber || 'latest'} on Polygon Amoy. Listing active in public marketplace.
+                {activeTxHash ? `Transaction mined in block ${blockNumber || 'latest'} on ${settlementChain.name}.` : 'Your listing is active in the marketplace.'}
               </p>
             </div>
           </div>
@@ -356,7 +359,7 @@ export function OnChainPublishButton({
             <div className="pt-3 border-t border-emerald-500/20 space-y-2">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <span className="truncate max-w-sm">Tx Hash: {activeTxHash}</span>
-                <a
+                {explorerUrl !== '#' && <a
                   href={explorerUrl}
                   target="_blank"
                   rel="noreferrer"
@@ -364,7 +367,7 @@ export function OnChainPublishButton({
                 >
                   <span>View on Explorer</span>
                   <ExternalLink className="w-3.5 h-3.5" />
-                </a>
+                </a>}
               </div>
               <div className="p-2.5 rounded-lg bg-emerald-500/5 border border-emerald-500/15 flex items-start space-x-2 text-[11px] text-emerald-700 dark:text-emerald-300">
                 <Clock className="w-3.5 h-3.5 shrink-0 mt-0.5" />
@@ -402,7 +405,7 @@ export function OnChainPublishButton({
               {errorMessage.includes('POL') && (
                 <div className="pt-2 text-[11px] text-slate-600 dark:text-slate-300 space-y-1.5">
                   <p>
-                    Your wallet needs a tiny amount of free testnet POL (≈ 0.005 POL) to pay Polygon Amoy gas fees for the smart contract transaction.
+                    Your wallet needs {settlementChain.nativeCurrency.symbol} for gas on {settlementChain.name}.
                   </p>
                   <p className="text-amber-600 dark:text-amber-400 font-semibold">
                     💡 Shortcut: You can click the blue <strong>&quot;1-Click Deploy to Marketplace&quot;</strong> button below to publish immediately without needing any gas tokens!
@@ -507,12 +510,12 @@ export function OnChainPublishButton({
             ) : !isCorrectNetwork ? (
               <button
                 type="button"
-                onClick={handleSwitchToAmoy}
+                onClick={handleSwitchNetwork}
                 disabled={!isValidated || isSwitchingChain}
                 className="p-4 rounded-2xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-bold text-xs border border-amber-500/30 disabled:opacity-40 disabled:cursor-not-allowed transition-all flex items-center justify-center space-x-2 min-h-[48px]"
               >
                 <ArrowRightLeft className="w-4 h-4" />
-                <span>{isSwitchingChain ? 'Switching...' : 'Switch to Amoy (80002)'}</span>
+                <span>{isSwitchingChain ? 'Switching...' : `Switch to ${settlementChain.name}`}</span>
               </button>
             ) : (
               <button
@@ -534,7 +537,7 @@ export function OnChainPublishButton({
                 ) : publishStep === 'confirming_on_chain' ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin text-white" />
-                    <span>Confirming on Polygon Amoy...</span>
+                    <span>Confirming on {settlementChain.name}…</span>
                   </>
                 ) : publishStep === 'publishing_to_db' ? (
                   <>

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   X,
@@ -20,21 +20,23 @@ import {
   Wallet,
   Lock,
 } from 'lucide-react';
-import { useAccount, useWriteContract } from 'wagmi';
+import { useAccount, usePublicClient, useSignMessage, useSwitchChain, useWriteContract } from 'wagmi';
 import { useConnectModal } from '@rainbow-me/rainbowkit';
-import { api } from '@/lib/api-client';
+import { api, TaskEscrow } from '@/lib/api-client';
 import { MarketplaceAgentDetail } from '@/lib/api/marketplace';
 import { useINR, formatINR, formatUSDC } from '@/lib/currency';
 import { CurrencyDisclaimer } from '@/components/common/CurrencyDisclaimer';
+import { useAuth } from '@/hooks/useAuth';
+import { addLocalSettlementNetwork, settlementChain } from '@/lib/wagmi-config';
 import {
   AGENT_MARKETPLACE_ADDRESS,
   AGENT_MARKETPLACE_ABI,
-  agentIdToBytes32,
   getExplorerTxUrl,
 } from '@/lib/contracts/agentMarketplace';
 import {
   USDC_CONTRACT_ADDRESS,
   USDC_ABI,
+  atomicUnitsToUsdc,
   usdcToAtomicUnits,
 } from '@/lib/contracts/usdc';
 
@@ -44,8 +46,22 @@ interface HireAgentModalProps {
   onClose: () => void;
 }
 
+function escrowError(error: unknown, fallback: string) {
+  if (!(error instanceof Error)) return fallback;
+  if (/has not been authorized by the user/i.test(error.message)) {
+    return 'Reconnect this account to localhost:3001 in your wallet, then retry.';
+  }
+  return 'shortMessage' in error && typeof error.shortMessage === 'string'
+    ? error.shortMessage
+    : error.message;
+}
+
 export function HireAgentModal({ agent, isOpen, onClose }: HireAgentModalProps) {
-  const { isConnected, address } = useAccount();
+  const { isConnected, address, chainId, connector } = useAccount();
+  const { isAuthenticated, user, isLoading: isVerifyingWallet, loginWithSIWE } = useAuth();
+  const { signMessageAsync } = useSignMessage();
+  const publicClient = usePublicClient({ chainId: settlementChain.id });
+  const { switchChainAsync, isPending: isSwitchingChain } = useSwitchChain();
   const { openConnectModal } = useConnectModal();
   const { writeContractAsync } = useWriteContract();
 
@@ -54,6 +70,8 @@ export function HireAgentModal({ agent, isOpen, onClose }: HireAgentModalProps) 
   const [budgetINR, setBudgetINR] = useState<string>('50');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
+  const [prepared, setPrepared] = useState<TaskEscrow | null>(null);
+  const submissionKey = useRef<string>();
   const [taskStatus, setTaskStatus] = useState<string>('idle');
   const [taskDetails, setTaskDetails] = useState<any | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -65,6 +83,7 @@ export function HireAgentModal({ agent, isOpen, onClose }: HireAgentModalProps) 
   const [lockTxHash, setLockTxHash] = useState<string | null>(null);
 
   const { rate, toUSDC, formatAsINR } = useINR();
+  const linkedWallet = user?.wallets?.find(wallet => wallet.address.toLowerCase() === address?.toLowerCase());
 
   // Set default INR budget based on agent price
   useEffect(() => {
@@ -74,124 +93,121 @@ export function HireAgentModal({ agent, isOpen, onClose }: HireAgentModalProps) 
     }
   }, [agent, rate]);
 
+  useEffect(() => {
+    if (!activeTaskId || taskStatus === 'idle' || !isOpen) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        const details = await api.getTask(activeTaskId!);
+        if (!active) return;
+        setTaskDetails(details);
+        setTaskStatus(details.status);
+        const waitingForSettlement = details.status === 'COMPLETED' &&
+          ['FUNDED', 'SETTLEMENT_PENDING'].includes(details.escrow?.status ?? '');
+        if (waitingForSettlement || !['CANCELLED', 'FAILED', 'COMPLETED', 'TIMED_OUT'].includes(details.status)) {
+          timer = setTimeout(poll, 1500);
+        } else {
+          setIsSubmitting(false);
+        }
+      } catch (error) {
+        if (active) {
+          setErrorMsg(error instanceof Error ? error.message : 'Could not read task status.');
+          setIsSubmitting(false);
+        }
+      }
+    }
+    void poll();
+    return () => { active = false; clearTimeout(timer); };
+  }, [activeTaskId, taskStatus === 'idle', isOpen]);
+
   if (!isOpen || !agent) return null;
 
   const parsedINR = Math.max(0.1, parseFloat(budgetINR) || 1);
-  const calculatedUSDC = toUSDC(parsedINR);
+  const calculatedUSDC = prepared?.amount_usdc ?? atomicUnitsToUsdc(usdcToAtomicUnits(toUSDC(parsedINR)));
   const atomicUSDC = usdcToAtomicUnits(calculatedUSDC);
 
-  // Step 1: Approve USDC on token contract
-  const handleApproveUSDC = async () => {
-    if (!isConnected) {
-      if (openConnectModal) openConnectModal();
-      return;
+  function verifyWallet(intent: TaskEscrow) {
+    if (chainId !== intent.chain_id || address?.toLowerCase() !== intent.client_wallet.toLowerCase()) {
+      throw new Error('Connect the wallet and network used to prepare this escrow.');
     }
+    if (intent.contract_address.toLowerCase() !== AGENT_MARKETPLACE_ADDRESS.toLowerCase()) {
+      throw new Error('The marketplace address differs between the browser and API configuration.');
+    }
+  }
 
+  const handleApproveUSDC = async () => {
     setErrorMsg(null);
     setEscrowStep('approving');
     try {
+      const title = taskTitle.trim() || `${agent.name} Task`;
+      const prompt = taskPrompt.trim();
+      if (title.length < 3) throw new Error('Enter at least 3 characters for the title or leave it blank.');
+      if (prompt.length < 5) throw new Error('Enter at least 5 characters for the task instructions.');
+      if (!address || !agent.current_version_id) throw new Error('Connect a verified wallet for this published agent.');
+      if (chainId !== settlementChain.id) throw new Error(`Switch your wallet to ${settlementChain.name}.`);
+      if (calculatedUSDC < 0.01 || calculatedUSDC > 1000) {
+        throw new Error('Enter a budget between 0.01 and 1,000 USDC.');
+      }
+      if (!publicClient) throw new Error('Wallet RPC is unavailable.');
+      let intent = prepared;
+      if (!intent) {
+        submissionKey.current ??= crypto.randomUUID();
+        const response = await api.submitTask({
+          title,
+          user_prompt: prompt,
+          budget_usdc: calculatedUSDC,
+          agent_version_id: agent.current_version_id,
+          escrow_client_wallet: address,
+          idempotency_key: submissionKey.current,
+        });
+        if (!response.escrow) throw new Error('The API did not prepare an escrow.');
+        intent = response.escrow;
+        setActiveTaskId(response.task_id);
+        setPrepared(intent);
+      }
+      verifyWallet(intent);
       const hash = await writeContractAsync({
         address: USDC_CONTRACT_ADDRESS,
         abi: USDC_ABI,
         functionName: 'approve',
-        args: [AGENT_MARKETPLACE_ADDRESS, atomicUSDC],
+        args: [intent.contract_address, usdcToAtomicUnits(intent.amount_usdc)],
+        chainId: intent.chain_id,
       });
+      const receipt = await publicClient.waitForTransactionReceipt({ hash });
+      if (receipt.status !== 'success') throw new Error('USDC approval reverted.');
       setApproveTxHash(hash);
       setEscrowStep('approved');
-    } catch (err: any) {
-      console.warn('USDC Approve error:', err);
-      setErrorMsg(err?.message || 'USDC approve transaction was rejected or failed.');
+    } catch (error) {
+      setErrorMsg(escrowError(error, 'USDC approval failed.'));
       setEscrowStep('idle');
     }
   };
 
-  // Step 2: Lock USDC in Escrow & Submit Task
   const handleLockAndStartTask = async () => {
-    if (!taskPrompt.trim()) {
-      setErrorMsg('Please enter instructions for the agent to execute.');
-      return;
-    }
-
-    setIsSubmitting(true);
     setErrorMsg(null);
-
-    let onChainLockHash = lockTxHash;
-
-    // If connected to wallet, execute on-chain lock transaction
-    if (isConnected) {
-      setEscrowStep('locking');
-      try {
-        const generatedTaskId = `task-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        const taskBytes32 = agentIdToBytes32(generatedTaskId);
-        const devAddress = (agent.owner_address || '0x4b73e26c76FDE99D8c70C325985C347Bc0E16Dab') as `0x${string}`;
-
-        const hash = await writeContractAsync({
-          address: AGENT_MARKETPLACE_ADDRESS,
-          abi: AGENT_MARKETPLACE_ABI,
-          functionName: 'lockTaskEscrow',
-          args: [taskBytes32, devAddress, atomicUSDC, BigInt(86400)],
-        });
-
-        onChainLockHash = hash;
-        setLockTxHash(hash);
-        setEscrowStep('locked');
-      } catch (err: any) {
-        console.warn('Escrow Lock error:', err);
-        setErrorMsg(err?.message || 'Smart contract lock transaction was rejected.');
-        setEscrowStep('approved');
-        setIsSubmitting(false);
-        return;
-      }
-    }
-
-    setTaskStatus('QUEUED');
-
+    setIsSubmitting(true);
+    setEscrowStep('locking');
     try {
-      const title = taskTitle.trim() || `${agent.name} Task: ${taskPrompt.slice(0, 30)}...`;
-      const versionId =
-        typeof agent.current_version === 'object'
-          ? (agent.current_version as any).id
-          : undefined;
-
-      const res = await api.submitTask({
-        title,
-        user_prompt: taskPrompt,
-        budget_usdc: calculatedUSDC,
-        agent_version_id: versionId,
+      if (!prepared || !publicClient) throw new Error('Prepare and approve the escrow first.');
+      verifyWallet(prepared);
+      const hash = await writeContractAsync({
+        address: prepared.contract_address,
+        abi: AGENT_MARKETPLACE_ABI,
+        functionName: 'lockTaskEscrow',
+        args: [prepared.identifier, prepared.developer_wallet, atomicUSDC, BigInt(86400)],
+        chainId: prepared.chain_id,
       });
-
-      setActiveTaskId(res.task_id);
-      setTaskStatus('RUNNING');
-      pollTaskProgress(res.task_id);
-    } catch (err: any) {
-      setErrorMsg(err.message || 'Failed to submit task to agent orchestration mesh.');
-      setTaskStatus('idle');
+      setLockTxHash(hash);
+      const receipt = await publicClient.waitForTransactionReceipt({ hash });
+      if (receipt.status !== 'success') throw new Error('Escrow funding reverted.');
+      setEscrowStep('locked');
+      setTaskStatus('QUEUED');
+    } catch (error) {
+      setErrorMsg(escrowError(error, 'Escrow funding failed.'));
+      setEscrowStep('approved');
       setIsSubmitting(false);
     }
-  };
-
-  const pollTaskProgress = (taskId: string) => {
-    let attempts = 0;
-    const interval = setInterval(async () => {
-      attempts += 1;
-      try {
-        const details = await api.getTask(taskId);
-        setTaskDetails(details);
-        setTaskStatus(details.status);
-
-        if (details.status === 'COMPLETED' || details.status === 'FAILED' || details.status === 'CANCELLED') {
-          clearInterval(interval);
-          setIsSubmitting(false);
-        }
-      } catch {
-        // Continue polling
-      }
-
-      if (attempts > 40) {
-        clearInterval(interval);
-        setIsSubmitting(false);
-      }
-    }, 1500);
   };
 
   const handleCopyOutput = () => {
@@ -255,8 +271,9 @@ export function HireAgentModal({ agent, isOpen, onClose }: HireAgentModalProps) 
                 </label>
                 <input
                   type="text"
+                  maxLength={255}
                   placeholder="e.g. Audit Staking Contract for Reentrancy"
-                  value={taskTitle}
+                  value={taskTitle} disabled={!!prepared}
                   onChange={(e) => setTaskTitle(e.target.value)}
                   className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-cyan-500/50"
                 />
@@ -269,8 +286,9 @@ export function HireAgentModal({ agent, isOpen, onClose }: HireAgentModalProps) 
                 <textarea
                   rows={4}
                   required
+                  maxLength={12000}
                   placeholder={`Describe what you want ${agent.name} to perform, audit, or generate...`}
-                  value={taskPrompt}
+                  value={taskPrompt} disabled={!!prepared}
                   onChange={(e) => setTaskPrompt(e.target.value)}
                   className="w-full px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-cyan-500/50 resize-y"
                 />
@@ -289,7 +307,7 @@ export function HireAgentModal({ agent, isOpen, onClose }: HireAgentModalProps) 
                     type="number"
                     min="1"
                     step="1"
-                    value={budgetINR}
+                    value={budgetINR} disabled={!!prepared}
                     onChange={(e) => setBudgetINR(e.target.value)}
                     required
                     className="w-full pl-8 pr-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-cyan-500/50"
@@ -328,7 +346,7 @@ export function HireAgentModal({ agent, isOpen, onClose }: HireAgentModalProps) 
                   <div className="flex items-center justify-between text-[11px] text-emerald-500 pt-1 border-t border-slate-200 dark:border-slate-700">
                     <span>USDC Approved:</span>
                     <a
-                      href={getExplorerTxUrl(approveTxHash)}
+                      href={getExplorerTxUrl(approveTxHash, chainId)}
                       target="_blank"
                       rel="noreferrer"
                       className="hover:underline flex items-center gap-1"
@@ -353,7 +371,11 @@ export function HireAgentModal({ agent, isOpen, onClose }: HireAgentModalProps) 
                   Cancel
                 </button>
 
-                {!isConnected ? (
+                {!isAuthenticated ? (
+                  <a href="/login" className="px-5 py-2.5 rounded-xl bg-slate-800 text-white font-mono text-xs font-bold">
+                    Sign in to hire this agent
+                  </a>
+                ) : !isConnected ? (
                   <button
                     type="button"
                     onClick={() => (openConnectModal ? openConnectModal() : null)}
@@ -361,6 +383,44 @@ export function HireAgentModal({ agent, isOpen, onClose }: HireAgentModalProps) 
                   >
                     <Wallet className="w-4 h-4 text-cyan-400" />
                     <span>Connect Wallet to Escrow</span>
+                  </button>
+                ) : chainId !== settlementChain.id ? (
+                  <button
+                    type="button"
+                    disabled={isSwitchingChain}
+                    onClick={async () => {
+                      setErrorMsg(null);
+                      try {
+                        await addLocalSettlementNetwork(connector);
+                        await switchChainAsync({ chainId: settlementChain.id });
+                      } catch {
+                        setErrorMsg(`Switch your wallet to ${settlementChain.name} and try again.`);
+                      }
+                    }}
+                    className="px-5 py-2.5 rounded-xl bg-slate-800 text-white font-mono text-xs font-bold disabled:opacity-50"
+                  >
+                    {isSwitchingChain ? 'Switching network…' : `Switch to ${settlementChain.name}`}
+                  </button>
+                ) : !linkedWallet ? (
+                  <span role="status" className="text-sm text-slate-600 dark:text-slate-300">
+                    Connect a wallet linked to this account to hire the agent.
+                  </span>
+                ) : linkedWallet.chain_id !== settlementChain.id || linkedWallet.is_verified === false ? (
+                  <button
+                    type="button"
+                    disabled={isVerifyingWallet}
+                    onClick={async () => {
+                      if (!address) return;
+                      setErrorMsg(null);
+                      try {
+                        await loginWithSIWE(address, settlementChain.id, signMessageAsync);
+                      } catch (error) {
+                        setErrorMsg(error instanceof Error ? error.message : 'Wallet verification failed.');
+                      }
+                    }}
+                    className="px-5 py-2.5 rounded-xl bg-cyan-700 text-white font-mono text-xs font-bold disabled:opacity-50"
+                  >
+                    {isVerifyingWallet ? 'Verifying wallet…' : `Verify wallet on ${settlementChain.name}`}
                   </button>
                 ) : escrowStep === 'idle' ? (
                   <button
@@ -402,24 +462,12 @@ export function HireAgentModal({ agent, isOpen, onClose }: HireAgentModalProps) 
                   </button>
                 )}
 
-                {/* Instant Dev / Testing Bypass Option if desired */}
-                {!isConnected && (
-                  <button
-                    type="button"
-                    onClick={handleLockAndStartTask}
-                    disabled={isSubmitting}
-                    className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold font-mono text-xs flex items-center justify-center space-x-1.5 min-h-[44px]"
-                  >
-                    <Zap className="w-3.5 h-3.5" />
-                    <span>Run Task ({formatINR(parsedINR)})</span>
-                  </button>
-                )}
               </div>
             </div>
           )}
 
           {/* State 2: Live DAG Execution & Progress */}
-          {(taskStatus === 'QUEUED' || taskStatus === 'RUNNING' || taskStatus === 'VERIFYING' || taskStatus === 'SETTLING') && (
+          {(taskStatus === 'QUEUED' || taskStatus === 'EXECUTING' || taskStatus === 'RUNNING' || taskStatus === 'VERIFYING' || taskStatus === 'SETTLING') && (
             <div className="space-y-6 py-4">
               <div className="text-center space-y-3 font-mono">
                 <div className="w-14 h-14 rounded-2xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-500 mx-auto">
@@ -471,7 +519,11 @@ export function HireAgentModal({ agent, isOpen, onClose }: HireAgentModalProps) 
                   <CheckCircle2 className="w-5 h-5 shrink-0" />
                   <div>
                     <span className="font-bold block">Task Execution Completed & Verified!</span>
-                    <span className="text-[10px] opacity-80">Settled via Smart Contract Escrow (85/10/5 Split)</span>
+                    <span className="text-[10px] opacity-80">
+                      {taskDetails?.escrow?.status === 'SETTLED'
+                        ? 'Escrow settlement confirmed'
+                        : `Escrow status: ${taskDetails?.escrow?.status || 'Unavailable'}`}
+                    </span>
                   </div>
                 </div>
 
@@ -528,7 +580,7 @@ export function HireAgentModal({ agent, isOpen, onClose }: HireAgentModalProps) 
                   Task Execution Failed
                 </h4>
                 <p className="text-xs text-rose-500">
-                  {errorMsg || 'Workflow encountered an error during node execution.'}
+                  {errorMsg || taskDetails?.error_message || 'Workflow encountered an error during node execution.'}
                 </p>
               </div>
               <button

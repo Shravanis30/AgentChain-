@@ -1,20 +1,45 @@
 import { getDefaultConfig } from '@rainbow-me/rainbowkit';
-import { polygonAmoy, polygon, mainnet, sepolia } from 'wagmi/chains';
+import { injectedWallet } from '@rainbow-me/rainbowkit/wallets';
+import { polygonAmoy, polygon, mainnet, sepolia, foundry } from 'wagmi/chains';
 import { http } from 'wagmi';
+import type { EIP1193Provider } from 'viem';
 
-// Public open WalletConnect Project ID for development & testing
-const projectId = process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID || '3a8170812b534d0ff9d794f19a901d64';
+const projectId = process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID;
+const localRpcUrl = process.env.NEXT_PUBLIC_LOCAL_RPC_URL;
+const localChain = localRpcUrl ? {
+  ...foundry,
+  name: 'AgentChain Local',
+  rpcUrls: { default: { http: [localRpcUrl] } },
+} : null;
+export const settlementChain = localChain ?? polygonAmoy;
+
+export async function addLocalSettlementNetwork(connector?: { getProvider: () => Promise<unknown> }) {
+  if (!localChain || !connector) return;
+  const provider = await connector.getProvider() as EIP1193Provider | undefined;
+  if (!provider) throw new Error('Reconnect your wallet before choosing the local network.');
+  await provider.request({
+    method: 'wallet_addEthereumChain',
+    params: [{
+      chainId: `0x${localChain.id.toString(16)}`,
+      chainName: localChain.name,
+      nativeCurrency: localChain.nativeCurrency,
+      rpcUrls: [...localChain.rpcUrls.default.http],
+    }],
+  });
+}
 
 export const wagmiConfig = getDefaultConfig({
   appName: 'AgentChain Protocol',
-  projectId: projectId,
-  chains: [polygonAmoy, polygon, mainnet, sepolia],
+  // The injected-only connector never sends this value to WalletConnect.
+  projectId: projectId || 'injected-only',
+  ...(projectId ? {} : { wallets: [{ groupName: 'Browser wallet', wallets: [injectedWallet] }] }),
+  chains: localChain ? [localChain] : [polygonAmoy, polygon, mainnet, sepolia],
   transports: {
-    [polygonAmoy.id]: http('https://polygon-amoy-bor-rpc.publicnode.com'),
-    [polygon.id]: http('https://polygon-rpc.com'),
-    [mainnet.id]: http('https://cloudflare-eth.com'),
-    [sepolia.id]: http('https://rpc.sepolia.org'),
+    [foundry.id]: http(localRpcUrl),
+    [polygonAmoy.id]: http(),
+    [polygon.id]: http(),
+    [mainnet.id]: http(),
+    [sepolia.id]: http(),
   },
   ssr: true,
 });
-

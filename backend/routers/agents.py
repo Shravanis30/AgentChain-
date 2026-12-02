@@ -8,7 +8,7 @@ from sqlalchemy.orm import selectinload
 
 from backend.db.session import get_db
 from backend.db.models import (
-    User, Agent, AgentVersion, AgentToolPermission, AgentValidation, AgentBuild, AuditLog, GitHubInstallation, utc_now
+    User, Agent, AgentVersion, AgentToolPermission, AgentValidation, AgentBuild, BuildJob, AuditLog, GitHubInstallation, utc_now
 )
 from backend.auth_service.rbac import get_current_user, require_permission, assert_agent_ownership
 from backend.agent_engine.validator import agent_validator
@@ -42,6 +42,7 @@ class CreateAgentSchema(BaseModel):
     slug: str
     description: str
     category: str
+    tags: list[str] = Field(default_factory=list)
     price_per_call_usdc: float = 0.001
     pricing_model: str = "pay_per_call"
     initial_version: CreateAgentVersionSchema
@@ -109,6 +110,7 @@ async def create_agent(
         slug=clean_slug,
         description=req.description,
         category=req.category.lower(),
+        tags=req.tags,
         price_per_call_usdc=req.price_per_call_usdc,
         pricing_model=req.pricing_model,
         status="DRAFT"
@@ -481,7 +483,7 @@ async def get_version_build_status(
         }
 
     # Check if a BuildJob is currently queued or building
-    stmt_job = select(BuildJob).where(BuildJob.agent_version_id == version_id).order_by(BuildJob.created_at.desc())
+    stmt_job = select(BuildJob).where(BuildJob.agent_version_id == version_id).order_by(BuildJob.created_at.desc()).limit(1)
     res_job = await session.execute(stmt_job)
     job = res_job.scalar_one_or_none()
 

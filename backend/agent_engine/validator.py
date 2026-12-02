@@ -7,7 +7,7 @@ SUPPORTED_MODELS = {
     "anthropic": ["claude-3-5-sonnet-20241022", "claude-3-opus-20240229", "claude-3-haiku-20240307"],
     "google": ["gemini-1.5-pro", "gemini-1.5-flash", "gemini-2.0-flash-exp"],
     "openrouter": ["meta-llama/llama-3.3-70b-instruct", "deepseek/deepseek-chat", "mistralai/codestral-2501"],
-    "local": ["llama-3-8b", "mistral-7b"]
+    "local": ["qwen2.5:1.5b", "llama-3-8b", "mistral-7b"]
 }
 
 SUSPICIOUS_PROMPT_PATTERNS = [
@@ -56,7 +56,9 @@ class AgentValidator:
             "smart contract": "coding",
             "ai": "general",
             "code quality": "coding",
+            "code_quality": "coding",
             "data mining": "data_analysis",
+            "data_mining": "data_analysis",
         }
         resolved_category = category_aliases.get(category_normalized, category_normalized)
         if resolved_category not in valid_categories:

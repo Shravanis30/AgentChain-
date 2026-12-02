@@ -1,5 +1,5 @@
 import logging
-from typing import Dict, Any, List, Set
+from typing import Dict, Any, List
 from collections import defaultdict, deque
 
 logger = logging.getLogger("agentchain.dag_builder")
@@ -35,7 +35,9 @@ class DAGBuilder:
             raise DAGLimitExceededError(f"DAG node count ({len(nodes)}) exceeds maximum limit of {MAX_NODES}.")
 
         # 2. Build Adjacency Matrix & In-Degrees
-        node_ids = {n["id"] for n in nodes}
+        node_ids = dict.fromkeys(n["id"] for n in nodes)
+        if len(node_ids) != len(nodes):
+            raise DAGValidationError("DAG node IDs must be unique.")
         in_degree: Dict[str, int] = {n_id: 0 for n_id in node_ids}
         adj_list: Dict[str, List[str]] = defaultdict(list)
 
@@ -80,6 +82,24 @@ class DAGBuilder:
             "total_nodes": len(nodes)
         }
 
+    def build_plan(self, user_prompt: str, mode: str) -> Dict[str, Any]:
+        plan = self.construct_dag_from_intent(user_prompt)
+        nodes, edges = plan["nodes"], plan["edges"]
+        if mode == "single":
+            nodes = [{"id": "single", "step_order": 1, "domain": "general",
+                      "title": "Agent response", "input_prompt": user_prompt}]
+            edges = []
+        elif mode == "parallel":
+            edges = []
+        elif mode == "fork_join":
+            review = nodes[-1]["id"]
+            edges = [{"parent_node_id": node["id"], "child_node_id": review} for node in nodes[:-1]]
+        if mode in {"parallel", "fork_join"}:
+            # The review receives the original request even if it has no dependencies.
+            nodes[-1]["input_prompt"] += f" Original request: {user_prompt}"
+        self.validate_dag_structure(nodes, edges)
+        return {"nodes": nodes, "edges": edges}
+
     @staticmethod
     def construct_dag_from_intent(user_prompt: str, category: str = "general") -> Dict[str, Any]:
         """Generates structured DAG nodes and edges based on user task intent."""
@@ -99,7 +119,7 @@ class DAGBuilder:
             {
                 "id": n2_id,
                 "step_order": 2,
-                "domain": "coding" if category == "coding" else "finance",
+                "domain": "coding" if category == "coding" else "general",
                 "title": "Technical Implementation & Computation",
                 "input_prompt": f"Construct code and logical solution for: {user_prompt}"
             },

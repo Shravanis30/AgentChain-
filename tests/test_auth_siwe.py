@@ -1,3 +1,4 @@
+from backend.config import settings
 import pytest
 import pytest_asyncio
 from eth_account import Account
@@ -51,10 +52,10 @@ async def test_cryptographic_siwe_login_flow(session: AsyncSession, eth_wallet):
     wallet_address = eth_wallet.address
 
     siwe_message = (
-        f"agentchain.ai wants you to sign in with your Ethereum account:\n"
+        f"{settings.SIWE_DOMAIN} wants you to sign in with your Ethereum account:\n"
         f"{wallet_address}\n\n"
         f"Sign in with Ethereum to AgentChain Enterprise Platform.\n\n"
-        f"URI: https://agentchain.ai\n"
+        f"URI: {settings.SIWE_URI}\n"
         f"Version: 1\n"
         f"Chain ID: 137\n"
         f"Nonce: {nonce}\n"
@@ -87,10 +88,10 @@ async def test_cryptographic_siwe_login_flow(session: AsyncSession, eth_wallet):
     # Repeat login with same wallet resolves the same user
     new_nonce = await auth_service.generate_siwe_nonce()
     siwe_message_2 = (
-        f"agentchain.ai wants you to sign in with your Ethereum account:\n"
+        f"{settings.SIWE_DOMAIN} wants you to sign in with your Ethereum account:\n"
         f"{wallet_address}\n\n"
         f"Sign in with Ethereum to AgentChain Enterprise Platform.\n\n"
-        f"URI: https://agentchain.ai\n"
+        f"URI: {settings.SIWE_URI}\n"
         f"Version: 1\n"
         f"Chain ID: 137\n"
         f"Nonce: {new_nonce}\n"
@@ -105,6 +106,7 @@ async def test_cryptographic_siwe_login_flow(session: AsyncSession, eth_wallet):
     )
 
     assert auth_result_2["user_id"] == user_id  # Same user resolved!
+    assert user_in_db.wallets[0].chain_id == 137
 
 @pytest.mark.asyncio
 async def test_siwe_rejects_tampered_signature(session: AsyncSession, eth_wallet):
@@ -112,7 +114,7 @@ async def test_siwe_rejects_tampered_signature(session: AsyncSession, eth_wallet
     wallet_address = eth_wallet.address
 
     siwe_message = (
-        f"agentchain.ai wants you to sign in with your Ethereum account:\n"
+        f"{settings.SIWE_DOMAIN} wants you to sign in with your Ethereum account:\n"
         f"{wallet_address}\n\n"
         f"Nonce: {nonce}\n"
     )

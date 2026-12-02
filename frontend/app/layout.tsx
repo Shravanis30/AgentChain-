@@ -20,7 +20,14 @@ export default function RootLayout({
         <Providers>
           <div className="relative flex min-h-screen flex-col">
             <Navbar />
-            <main className="flex-1">{children}</main>
+            <main className="flex-1">
+              {process.env.NEXT_PUBLIC_DEMO_MODEL && (
+                <div className="fixed bottom-0 right-0 z-40 m-3 rounded-lg bg-slate-950 px-3 py-1.5 text-xs font-medium text-white shadow">
+                  Local demo · AI on this Mac · Test tokens
+                </div>
+              )}
+              {children}
+            </main>
           </div>
         </Providers>
       </body>

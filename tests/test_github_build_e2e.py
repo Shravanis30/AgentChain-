@@ -15,7 +15,7 @@ from sqlalchemy import select
 async def test_github_connect_create_repo_backed_agent_and_build_flow():
     """Requirement Verification for Fix C: End-to-end integration test:
 
-    Connect GitHub -> List Repos -> Create REPO_BACKED Agent -> Trigger Build Job -> Build Worker processes (QUEUED -> BUILDING -> SUCCEEDED) -> Query /versions/{version}/build
+    Connect GitHub -> List Repos -> Create REPO_BACKED Agent -> Trigger Build Job -> Build Worker processes (QUEUED -> BUILDING -> BUILDER_UNAVAILABLE) -> Query /versions/{version}/build
     """
     # 1. Setup authenticated user with AGENT_OWNER role in isolated DB session
     async with AsyncSessionLocal() as session:
@@ -107,5 +107,6 @@ async def test_github_connect_create_repo_backed_agent_and_build_flow():
         build_info = build_res.json()
 
         assert build_info["version_id"] == version_id
-        assert build_info["status"] == "SUCCEEDED"
-        assert "SUCCEEDED" in build_info["build_log"]
+        assert build_info["status"] == "FAILED"
+        assert "isolated image builder is not configured" in build_info["build_log"]
+        assert not build_info.get("image_digest")

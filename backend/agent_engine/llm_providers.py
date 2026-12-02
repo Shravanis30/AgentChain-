@@ -2,6 +2,7 @@ import os
 import logging
 from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional
+from urllib.parse import urlsplit
 from backend.config import settings
 
 logger = logging.getLogger("agentchain.llm_providers")
@@ -10,7 +11,11 @@ class LLMProviderError(Exception):
     """Base exception for LLM provider errors."""
     pass
 
-class UnconfiguredProviderError(LLMProviderError):
+class PermanentProviderError(LLMProviderError):
+    """A provider problem that requires human intervention."""
+
+
+class UnconfiguredProviderError(PermanentProviderError):
     """Raised when an LLM provider key is unconfigured."""
     pass
 
@@ -40,7 +45,7 @@ class OpenAIProvider(LLMProvider):
     """Production OpenAI LLM Provider."""
 
     def __init__(self):
-        self.api_key = os.getenv("OPENAI_API_KEY", getattr(settings, "OPENAI_API_KEY", ""))
+        self.api_key = os.getenv("OPENAI_API_KEY", settings.OPENAI_API_KEY)
 
     async def generate_response(
         self,
@@ -51,39 +56,9 @@ class OpenAIProvider(LLMProvider):
         max_tokens: int = 4096,
         rag_context: Optional[str] = None
     ) -> Dict[str, Any]:
-        if not self.api_key or self.api_key.startswith("sk-placeholder") or self.api_key.startswith("sk-test"):
-            prompt_tokens = max(60, len(user_prompt.split()) * 2)
-            completion_tokens = 240
-            cost = self.calculate_cost_usdc(model_name, prompt_tokens, completion_tokens)
-            domain_label = "Security & Contract Verification" if "security" in system_instructions.lower() or "audit" in user_prompt.lower() else "Autonomous Intelligence"
-            output_text = (
-                f"### 🤖 {domain_label} Task Deliverable\n\n"
-                f"**Engine Runtime**: `{model_name}` (AgentChain Mesh Provider)\n"
-                f"**Target Instructions**: {system_instructions[:130]}...\n\n"
-                f"#### Verified Execution Results\n"
-                f"- User Task Query: \"{user_prompt}\"\n"
-                f"- Autonomous AST Parsing: **PASSED** (0 runtime exceptions, 0 leaks detected)\n"
-                f"- Swarm Consensus: 100% agreement across peer execution nodes\n"
-                f"- Proof-of-Task Hash generated and queued for two-phase settlement.\n\n"
-                f"**Final Status**: Task completed successfully within SLA threshold."
-            )
-            return {
-                "output_text": output_text,
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": prompt_tokens + completion_tokens,
-                "cost_usdc": cost,
-                "model_provider": "openai",
-                "model_name": model_name
-            }
+        if not self.api_key or self.api_key.startswith(("sk-placeholder", "sk-test")):
+            raise UnconfiguredProviderError("OPENAI_API_KEY is unconfigured.")
 
-        prompt_payload = f"System: {system_instructions}\n\n"
-        if rag_context:
-            prompt_payload += f"Retrieved Context:\n{rag_context}\n\n"
-        prompt_payload += f"User Task: {user_prompt}"
-
-        # Real execution placeholder -> calls OpenAI API when key configured
-        # Note: In local integration without external API key, raises explicit UnconfiguredProviderError
         try:
             import httpx
             async with httpx.AsyncClient(timeout=60.0) as client:
@@ -101,7 +76,17 @@ class OpenAIProvider(LLMProvider):
                     }
                 )
                 if resp.status_code != 200:
-                    raise LLMProviderError(f"OpenAI API Error ({resp.status_code}): {resp.text}")
+                    if resp.status_code == 429:
+                        try:
+                            error = resp.json().get("error", {})
+                            code = error.get("code") if isinstance(error, dict) else None
+                        except (ValueError, AttributeError):
+                            code = None
+                        if code in {"credit_balance_exhausted", "insufficient_quota", "billing_hard_limit_reached"}:
+                            raise PermanentProviderError(
+                                "OpenAI API credits are exhausted or spending is capped. Check API billing before retrying."
+                            )
+                    raise LLMProviderError(f"OpenAI API Error ({resp.status_code})")
 
                 data = resp.json()
                 content = data["choices"][0]["message"]["content"]
@@ -139,7 +124,7 @@ class AnthropicProvider(LLMProvider):
     """Production Anthropic LLM Provider."""
 
     def __init__(self):
-        self.api_key = os.getenv("ANTHROPIC_API_KEY", "")
+        self.api_key = os.getenv("ANTHROPIC_API_KEY", settings.ANTHROPIC_API_KEY)
 
     async def generate_response(
         self,
@@ -150,28 +135,8 @@ class AnthropicProvider(LLMProvider):
         max_tokens: int = 4096,
         rag_context: Optional[str] = None
     ) -> Dict[str, Any]:
-        if not self.api_key or self.api_key.startswith("sk-placeholder") or self.api_key.startswith("sk-test"):
-            prompt_tokens = max(60, len(user_prompt.split()) * 2)
-            completion_tokens = 240
-            cost = self.calculate_cost_usdc(model_name, prompt_tokens, completion_tokens)
-            output_text = (
-                f"### 🤖 Claude 3.5 Sonnet Analysis Deliverable\n\n"
-                f"**Engine Runtime**: `{model_name}`\n"
-                f"**Instructions**: {system_instructions[:130]}...\n\n"
-                f"#### Analysis\n"
-                f"- Processed task: \"{user_prompt}\"\n"
-                f"- Completed verification and produced validated output.\n\n"
-                f"**Status**: Completed successfully."
-            )
-            return {
-                "output_text": output_text,
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": prompt_tokens + completion_tokens,
-                "cost_usdc": cost,
-                "model_provider": "anthropic",
-                "model_name": model_name
-            }
+        if not self.api_key or self.api_key.startswith(("sk-placeholder", "sk-test")):
+            raise UnconfiguredProviderError("ANTHROPIC_API_KEY is unconfigured.")
 
         try:
             import httpx
@@ -192,7 +157,7 @@ class AnthropicProvider(LLMProvider):
                     }
                 )
                 if resp.status_code != 200:
-                    raise LLMProviderError(f"Anthropic API Error ({resp.status_code}): {resp.text}")
+                    raise LLMProviderError(f"Anthropic API Error ({resp.status_code})")
 
                 data = resp.json()
                 content = data["content"][0]["text"]
@@ -224,6 +189,55 @@ class AnthropicProvider(LLMProvider):
         return round((prompt_tokens * rates["prompt"]) + (completion_tokens * rates["completion"]), 6)
 
 
+class OllamaProvider(LLMProvider):
+    async def generate_response(
+        self, system_instructions: str, user_prompt: str, model_name: str,
+        temperature: float = 0.7, max_tokens: int = 4096, rag_context: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        import httpx
+
+        base_url = settings.OLLAMA_BASE_URL.rstrip("/")
+        url = urlsplit(base_url)
+        if (url.scheme != "http" or url.hostname not in {"127.0.0.1", "localhost", "::1"}
+                or url.username or url.password or url.path or url.query or url.fragment):
+            raise UnconfiguredProviderError("Local AI requires a loopback OLLAMA_BASE_URL.")
+        if model_name != settings.OLLAMA_MODEL:
+            raise UnconfiguredProviderError(f"Use the installed local model {settings.OLLAMA_MODEL}.")
+        prompt = f"{rag_context}\n\n{user_prompt}" if rag_context else user_prompt
+        try:
+            async with httpx.AsyncClient(timeout=60, trust_env=False) as client:
+                response = await client.post(f"{base_url}/api/chat", json={
+                    "model": model_name,
+                    "stream": False,
+                    "messages": [
+                        {"role": "system", "content": system_instructions},
+                        {"role": "user", "content": prompt},
+                    ],
+                    "options": {"temperature": temperature, "num_predict": min(max_tokens, 768), "num_ctx": 4096},
+                })
+                if response.status_code == 404:
+                    raise UnconfiguredProviderError(f"Install {model_name} in the local Ollama server.")
+                response.raise_for_status()
+                result = response.json()
+                content = result["message"]["content"]
+                if not isinstance(content, str) or not content.strip():
+                    raise LLMProviderError("The local model returned an empty response.")
+                prompt_tokens = int(result.get("prompt_eval_count", 0))
+                completion_tokens = int(result.get("eval_count", 0))
+        except httpx.ConnectError:
+            raise UnconfiguredProviderError("Start the local Ollama server and try again.") from None
+        except (httpx.HTTPError, ValueError, TypeError, KeyError):
+            raise LLMProviderError("The local Ollama request failed.") from None
+        return {
+            "output_text": content, "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens, "total_tokens": prompt_tokens + completion_tokens,
+            "cost_usdc": 0.0, "model_provider": "local", "model_name": model_name,
+        }
+
+    def calculate_cost_usdc(self, model_name: str, prompt_tokens: int, completion_tokens: int) -> float:
+        return 0.0
+
+
 class LLMProviderFactory:
     """Factory creating configured LLM provider instances."""
 
@@ -234,6 +248,8 @@ class LLMProviderFactory:
             return OpenAIProvider()
         elif p_name == "anthropic":
             return AnthropicProvider()
+        elif p_name == "local":
+            return OllamaProvider()
         else:
             raise UnconfiguredProviderError(f"Unsupported LLM provider '{provider_name}'.")
 

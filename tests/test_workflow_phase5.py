@@ -41,3 +41,15 @@ def test_dag_builder_node_limit_exceeded():
     with pytest.raises(DAGLimitExceededError) as exc_info:
         dag_builder.validate_dag_structure(nodes, edges)
     assert "exceeds maximum limit" in str(exc_info.value).lower()
+
+
+@pytest.mark.parametrize(
+    ("mode", "nodes", "edges"),
+    [("single", 1, 0), ("sequential", 3, 2), ("parallel", 3, 0), ("fork_join", 3, 2)],
+)
+def test_workflow_mode_topologies(mode, nodes, edges):
+    plan = dag_builder.build_plan("Write a concise setup guide.", mode)
+    assert len(plan["nodes"]) == nodes
+    assert len(plan["edges"]) == edges
+    if mode == "fork_join":
+        assert {edge["child_node_id"] for edge in plan["edges"]} == {plan["nodes"][-1]["id"]}

@@ -20,7 +20,7 @@ class GitHubInstallationClient:
     """Per-installation Client for fetching Installation Access Tokens & User Repositories."""
 
     def _is_mock_id(self, installation_id: str) -> bool:
-        return any(installation_id.startswith(p) for p in ("test-", "inst-", "mock-", "demo-"))
+        return settings.ENVIRONMENT == "testing" and installation_id.startswith(("test-", "inst-", "mock-", "demo-"))
 
     async def get_installation_access_token(self, installation_id: str) -> str:
         """Mints or retrieves cached installation access token (valid for ~1 hour)."""
@@ -73,85 +73,9 @@ class GitHubInstallationClient:
         except GitHubInstallationRevokedError:
             raise
         except Exception as e:
-            logger.info(f"GitHub API connection notice (using mock fallback): {e}")
+            logger.warning("GitHub installation token request failed: %s", type(e).__name__)
 
-        # Fallback for dev/test environments without live GitHub network connection
-        mock_token = f"ghs_mock_token_{installation_id}"
-        _INSTALLATION_TOKEN_CACHE[installation_id] = {
-            "token": mock_token,
-            "expires_at": now + 3600,
-        }
-        return mock_token
-
-    async def get_installation_details(self, installation_id: str) -> Dict[str, Any]:
-        """Fetches installation metadata (account login, account type, avatar URL)."""
-        if not installation_id or installation_id.startswith("revoked-") or installation_id.startswith("invalid-"):
-            raise GitHubInstallationRevokedError("GitHub access revoked, please reconnect")
-
-        if self._is_mock_id(installation_id):
-            return {
-                "account_login": f"dev-account-{installation_id.replace('-', '')[:8]}",
-                "account_type": "Organization" if "org" in installation_id else "User",
-                "avatar_url": "https://github.com/github.png",
-            }
-
-        app_jwt = github_app_auth.generate_app_jwt()
-        headers = {
-            "Authorization": f"Bearer {app_jwt}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "AgentChain-Protocol",
-        }
-
-        url = f"https://api.github.com/app/installations/{installation_id}"
-
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                res = await client.get(url, headers=headers)
-                if res.status_code == 200:
-                    data = res.json()
-                    account = data.get("account", {})
-                    return {
-                        "account_login": account.get("login", f"github-user-{installation_id}"),
-                        "account_type": account.get("type", "User"),
-                        "avatar_url": account.get("avatar_url", "https://github.com/github.png"),
-                    }
-                elif res.status_code == 404:
-                    raise GitHubInstallationRevokedError("GitHub access revoked, please reconnect")
-                else:
-                    logger.warning(f"GitHub API installation fetch returned HTTP {res.status_code}: {res.text}")
-        except GitHubInstallationRevokedError:
-            raise
-        except Exception as e:
-            logger.info(f"GitHub API installation fetch notice: {e}")
-
-        return {
-            "account_login": "Shravanis30" if "162" in str(installation_id) or "158" in str(installation_id) else f"github-user-{installation_id[:8]}",
-            "account_type": "User",
-            "avatar_url": "https://github.com/github.png",
-        }
-
-    async def list_app_installations(self) -> List[Dict[str, Any]]:
-        """Lists all installations of this GitHub App directly from GitHub API."""
-        app_jwt = github_app_auth.generate_app_jwt()
-        headers = {
-            "Authorization": f"Bearer {app_jwt}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "AgentChain-Protocol",
-        }
-        url = "https://api.github.com/app/installations"
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                res = await client.get(url, headers=headers)
-                if res.status_code == 200:
-                    return res.json()
-                else:
-                    logger.warning(f"Failed to list GitHub app installations: {res.status_code} {res.text}")
-                    return []
-        except Exception as e:
-            logger.warning(f"Exception listing GitHub app installations: {e}")
-            return []
+        raise RuntimeError("GitHub installation token exchange failed.")
 
     async def list_installation_repos(self, installation_id: str) -> List[Dict[str, Any]]:
         """Lists accessible repositories for a specific GitHub App installation with pagination support."""
@@ -196,13 +120,12 @@ class GitHubInstallationClient:
                             elif res.status_code == 404:
                                 raise GitHubInstallationRevokedError("GitHub access revoked, please reconnect")
                             else:
-                                break
-                    if all_repos:
-                        return all_repos
+                                raise RuntimeError(f"GitHub repository listing returned HTTP {res.status_code}.")
+                    return all_repos
             except GitHubInstallationRevokedError:
                 raise
             except Exception as e:
-                logger.info(f"Live GitHub repo list error (using isolated mock): {e}")
+                raise RuntimeError("Could not retrieve GitHub repositories.") from e
 
         # Deterministic installation-isolated fallback repos for test/dev mode
         # Each installation_id generates its own isolated repository list
@@ -235,3 +158,42 @@ class GitHubInstallationClient:
 
 installation_client = GitHubInstallationClient()
 
+
+
+async def personal_installations(code: str, verifier: str, callback: str) -> list[dict]:
+    """Return GitHub App installations owned by the OAuth-authenticated account."""
+    async with httpx.AsyncClient(timeout=10) as client:
+        response = await client.post(
+            "https://github.com/login/oauth/access_token",
+            headers={"Accept": "application/json"},
+            data={"client_id": settings.GITHUB_APP_CLIENT_ID,
+                  "client_secret": settings.GITHUB_APP_CLIENT_SECRET,
+                  "code": code, "code_verifier": verifier, "redirect_uri": callback},
+        )
+        response.raise_for_status()
+        token = response.json().get("access_token")
+        if not token:
+            raise ValueError("GitHub declined authorization.")
+        headers = {
+            "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2026-03-10",
+        }
+        response = await client.get("https://api.github.com/user", headers=headers)
+        response.raise_for_status()
+        user_id = response.json()["id"]
+        page = 1
+        personal = []
+        while True:
+            response = await client.get(
+                "https://api.github.com/user/installations", headers=headers,
+                params={"per_page": 100, "page": page},
+            )
+            response.raise_for_status()
+            entries = response.json()["installations"]
+            personal.extend(entry for entry in entries
+                            if entry["account"]["id"] == user_id and entry["account"]["type"] == "User"
+                            and str(entry["app_id"]) == settings.GITHUB_APP_ID
+                            and not entry.get("suspended_at"))
+            if len(entries) < 100:
+                return personal
+            page += 1

@@ -27,7 +27,7 @@ export function EditProfileModal({ isOpen, onClose, walletAddress }: EditProfile
 
   if (!isOpen) return null;
 
-  const currentWallet = walletAddress || user?.wallets?.[0]?.wallet_address || 'Not Linked';
+  const currentWallet = walletAddress || user?.wallets?.[0]?.address || 'Not Linked';
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();

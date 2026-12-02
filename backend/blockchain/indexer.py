@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update
 from web3 import AsyncWeb3, Web3
 from eth_utils import keccak
+from decimal import Decimal
 
 from backend.config import settings
 from backend.db.session import async_session_factory
@@ -46,7 +47,7 @@ class BlockchainIndexerService:
             state = IndexerState(
                 chain_id=self.chain_id,
                 contract_address=self.contract_address,
-                last_processed_block=0
+                last_processed_block=settings.INDEXER_START_BLOCK - 1
             )
             session.add(state)
             await session.commit()
@@ -59,13 +60,13 @@ class BlockchainIndexerService:
         if not topics:
             return
 
-        topic0 = topics[0].hex() if isinstance(topics[0], bytes) else str(topics[0])
+        topic0 = Web3.to_hex(topics[0]) if isinstance(topics[0], bytes) else str(topics[0])
         tx_hash = log.get("transactionHash")
-        hex_tx_hash = tx_hash.hex() if isinstance(tx_hash, bytes) else str(tx_hash)
+        hex_tx_hash = Web3.to_hex(tx_hash) if isinstance(tx_hash, bytes) else str(tx_hash)
         block_number = int(log.get("blockNumber", 0))
 
         # Task ID is indexed as topic[1] in Escrow events
-        task_id_bytes = topics[1].hex() if len(topics) > 1 and isinstance(topics[1], bytes) else (str(topics[1]) if len(topics) > 1 else None)
+        task_id_bytes = Web3.to_hex(topics[1]) if len(topics) > 1 and isinstance(topics[1], bytes) else (str(topics[1]) if len(topics) > 1 else None)
 
         if topic0.lower() == ESCROW_LOCKED_TOPIC.lower():
             logger.info(f"[INDEXER] Event EscrowLocked observed in tx {hex_tx_hash} at block {block_number}")
@@ -73,7 +74,19 @@ class BlockchainIndexerService:
                 stmt = select(Escrow).where(Escrow.escrow_identifier == task_id_bytes)
                 res = await session.execute(stmt)
                 escrow = res.scalar_one_or_none()
-                if escrow:
+                if escrow and escrow.status == "CREATED":
+                    if len(topics) != 4 or not log.get("data"):
+                        return
+                    client = Web3.to_hex(topics[2]) if isinstance(topics[2], bytes) else topics[2]
+                    developer = Web3.to_hex(topics[3]) if isinstance(topics[3], bytes) else topics[3]
+                    data = Web3.to_hex(log["data"]) if isinstance(log["data"], bytes) else log["data"]
+                    if (client[-40:].lower() != escrow.client_wallet[2:].lower()
+                            or developer[-40:].lower() != escrow.developer_wallet[2:].lower()
+                            or int(data[2:66], 16) != Decimal(escrow.amount_usdc) * 1_000_000
+                            or escrow.chain_id != self.chain_id
+                            or escrow.contract_address.lower() != self.contract_address):
+                        logger.warning("Escrow funding event does not match the prepared intent: %s", hex_tx_hash)
+                        return
                     escrow.status = "FUNDED"
                     escrow.deposit_tx_hash = hex_tx_hash
                     escrow.deposit_block_number = block_number
@@ -87,7 +100,7 @@ class BlockchainIndexerService:
                 res = await session.execute(stmt)
                 escrow = res.scalar_one_or_none()
 
-                if escrow and escrow.status != "SETTLED":
+                if escrow and escrow.status not in {"SETTLED", "REFUNDED"}:
                     escrow.status = "SETTLED"
                     escrow.settlement_tx_hash = hex_tx_hash
                     escrow.settlement_block_number = block_number
@@ -110,7 +123,7 @@ class BlockchainIndexerService:
                 stmt = select(Escrow).where(Escrow.escrow_identifier == task_id_bytes)
                 res = await session.execute(stmt)
                 escrow = res.scalar_one_or_none()
-                if escrow and escrow.status != "REFUNDED":
+                if escrow and escrow.status not in {"SETTLED", "REFUNDED"}:
                     escrow.status = "REFUNDED"
                     escrow.refund_tx_hash = hex_tx_hash
                     escrow.refund_block_number = block_number
@@ -120,6 +133,8 @@ class BlockchainIndexerService:
     async def scan_blocks(self) -> None:
         """Scans block ranges with confirmation depth and reorg detection."""
         w3 = provider_service.get_w3()
+        if await w3.eth.chain_id != self.chain_id:
+            raise RuntimeError("RPC chain does not match the configured indexer chain.")
         latest_block = await w3.eth.block_number
 
         async with async_session_factory() as session:
@@ -148,6 +163,7 @@ class BlockchainIndexerService:
                 "toBlock": end_block,
                 "address": Web3.to_checksum_address(self.contract_address)
             })
+            end_block_header = await w3.eth.get_block(end_block)
 
             for log in logs:
                 await self.process_event_log(session, log)
@@ -155,10 +171,7 @@ class BlockchainIndexerService:
             state.last_processed_block = end_block
             await session.commit()
 
-            # Cache block hashes
-            for block_num in range(start_block, end_block + 1):
-                blk = await w3.eth.get_block(block_num)
-                self._block_hash_cache[block_num] = blk["hash"].hex()
+            self._block_hash_cache[end_block] = end_block_header["hash"].hex()
 
             # Evict old cache
             min_keep = max(0, end_block - self.reorg_limit)

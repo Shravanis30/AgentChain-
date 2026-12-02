@@ -24,10 +24,12 @@ async def session():
     await engine.dispose()
 
 @pytest.mark.asyncio
-async def test_indexer_state_persistence(session: AsyncSession):
+async def test_indexer_state_persistence(session: AsyncSession, monkeypatch):
+    from backend.config import settings
+    monkeypatch.setattr(settings, "INDEXER_START_BLOCK", 100)
     state = await indexer_service.get_or_create_indexer_state(session)
     assert state is not None
-    assert state.last_processed_block == 0
+    assert state.last_processed_block == 99
 
     state.last_processed_block = 150
     await session.commit()
@@ -61,11 +63,17 @@ async def test_indexer_process_escrow_locked_event(session: AsyncSession):
 
     # Simulate EscrowLocked event log
     mock_log = {
-        "topics": [ESCROW_LOCKED_TOPIC, task_bytes32],
+        "topics": [ESCROW_LOCKED_TOPIC, task_bytes32,
+                   "0x" + escrow.client_wallet[2:].rjust(64, "0"),
+                   "0x" + escrow.developer_wallet[2:].rjust(64, "0")],
+        "data": "0x" + f"{10_000_000:064x}{12345:064x}",
         "transactionHash": "0xabc123def4567890abc123def4567890abc123def4567890abc123def4567890",
         "blockNumber": 10050
     }
 
+    invalid_amount = {**mock_log, "data": "0x" + f"{1:064x}{12345:064x}"}
+    await indexer_service.process_event_log(session, invalid_amount)
+    assert escrow.status == "CREATED"
     await indexer_service.process_event_log(session, mock_log)
 
     # Verify state transition to FUNDED

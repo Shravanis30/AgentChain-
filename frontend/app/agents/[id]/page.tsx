@@ -45,8 +45,11 @@ export default function AgentProfilePage() {
   const [isRentModalOpen, setIsRentModalOpen] = useState<boolean>(false);
 
   // Live Playground State
+  const [workflowMode, setWorkflowMode] = useState<'sequential' | 'single' | 'parallel' | 'fork_join'>('sequential');
   const [testPrompt, setTestPrompt] = useState<string>('');
   const [testOutput, setTestOutput] = useState<string | null>(null);
+  const [taskDetail, setTaskDetail] = useState<Awaited<ReturnType<typeof api.getTask>> | null>(null);
+  const [taskId, setTaskId] = useState<string | null>(null);
   const [isTesting, setIsTesting] = useState<boolean>(false);
 
   const { formattedINR } = useINR(agent?.price_per_call_usdc);
@@ -66,6 +69,11 @@ export default function AgentProfilePage() {
 
   useEffect(() => {
     loadProfile();
+    const previousTask = new URL(window.location.href).searchParams.get('task');
+    setTaskId(previousTask);
+    setTaskDetail(null);
+    setTestOutput(null);
+    setIsTesting(Boolean(previousTask));
   }, [agentId]);
 
   const handleCopyOwner = () => {
@@ -76,40 +84,64 @@ export default function AgentProfilePage() {
     }
   };
 
+  useEffect(() => {
+    if (!taskId) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+
+    const poll = async () => {
+      try {
+        const detail = await api.getTask(taskId);
+        if (!active) return;
+        setTaskDetail(detail);
+        if (['COMPLETED', 'FAILED', 'CANCELLED', 'TIMED_OUT'].includes(detail.status)) {
+          setTestOutput(detail.final_output || detail.error_message || `Task ${detail.status.toLowerCase()}.`);
+          setIsTesting(false);
+          setTaskId(null);
+          return;
+        }
+        const step = detail.steps.find(({ status }) => status === 'EXECUTING');
+        setTestOutput(step ? `Running · ${step.title}` : `Task status · ${detail.status.toLowerCase()}`);
+        timer = setTimeout(poll, 1500);
+      } catch (error) {
+        if (!active) return;
+        setTestOutput(error instanceof Error ? error.message : 'Could not retrieve task status.');
+        setIsTesting(false);
+        setTaskId(null);
+      }
+    };
+
+    void poll();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [taskId]);
+
   const handleExecutePlayground = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!testPrompt.trim() || !agent) return;
+    if (!agent.current_version_id) {
+      setTestOutput('This agent has no published version available for execution.');
+      return;
+    }
     setIsTesting(true);
     setTestOutput(null);
+    setTaskDetail(null);
     try {
       const res = await api.submitTask({
         title: `Playground Query: ${testPrompt.slice(0, 25)}`,
         user_prompt: testPrompt,
-        budget_usdc: agent.price_per_call_usdc || 0.05,
+        budget_usdc: Math.max(agent.price_per_call_usdc || 0.05, 0.01),
+        agent_version_id: agent.current_version_id,
+        workflow_mode: workflowMode,
       });
-
-      // Poll until task finishes
-      let checks = 0;
-      const poll = setInterval(async () => {
-        checks += 1;
-        try {
-          const detail = await api.getTask(res.task_id);
-          if (detail.status === 'COMPLETED') {
-            setTestOutput(detail.final_output || 'Task completed.');
-            setIsTesting(false);
-            clearInterval(poll);
-          } else if (detail.status === 'FAILED' || checks > 15) {
-            setTestOutput(detail.final_output || 'Task processing completed.');
-            setIsTesting(false);
-            clearInterval(poll);
-          }
-        } catch {
-          setIsTesting(false);
-          clearInterval(poll);
-        }
-      }, 1500);
-    } catch (err: any) {
-      setTestOutput(`Execution notice: ${err?.message || 'Processed query.'}`);
+      const url = new URL(window.location.href);
+      url.searchParams.set('task', res.task_id);
+      window.history.replaceState(window.history.state, '', url);
+      setTaskId(res.task_id);
+    } catch (error) {
+      setTestOutput(error instanceof Error ? error.message : 'Could not submit the task.');
       setIsTesting(false);
     }
   };
@@ -285,9 +317,24 @@ export default function AgentProfilePage() {
                   className="w-full px-4 py-2.5 rounded-xl bg-slate-950 text-slate-200 font-mono text-xs border border-slate-800 focus:outline-none focus:ring-2 focus:ring-cyan-500/50"
                 />
 
+                <label className="block text-xs">
+                  Workflow
+                  <select
+                    className="ml-2 rounded border border-slate-600 bg-slate-900 px-2 py-1 text-white"
+                    value={workflowMode}
+                    onChange={(event) => setWorkflowMode(event.target.value as typeof workflowMode)}
+                    disabled={isTesting}
+                  >
+                    <option value="sequential">Sequential</option>
+                    <option value="single">Single step</option>
+                    <option value="parallel">Independent steps</option>
+                    <option value="fork_join">Fork and join</option>
+                  </select>
+                </label>
+
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-mono text-slate-500">
-                    Runs against active {agent.name} container
+                    Runs the published agent through the task worker
                   </span>
                   <button
                     type="submit"
@@ -309,8 +356,29 @@ export default function AgentProfilePage() {
                 </div>
               </form>
 
+              {taskDetail && (
+                <div className="space-y-2 text-sm">
+                  <h4 className="font-semibold">Execution Steps</h4>
+                  <ol className="space-y-2">
+                    {taskDetail.steps.map((step) => (
+                      <li key={step.id}>
+                        <details>
+                          <summary className="cursor-pointer">{step.title} · {step.status}</summary>
+                          {!!step.depends_on?.length && <p>Depends on steps {step.depends_on.join(', ')}</p>}
+                          {step.output_result && (
+                            <p className="mt-2 whitespace-pre-wrap break-words">{step.output_result}</p>
+                          )}
+                        </details>
+                      </li>
+                    ))}
+                  </ol>
+                  {taskDetail.proof_of_task_hash && (
+                    <p className="break-all text-xs">Execution proof {taskDetail.proof_of_task_hash}</p>
+                  )}
+                </div>
+              )}
               {testOutput && (
-                <div className="p-4 rounded-xl bg-slate-950 text-slate-300 font-mono text-xs border border-slate-800 whitespace-pre-wrap leading-relaxed max-h-48 overflow-y-auto">
+                <div role="status" className="p-4 rounded-xl bg-slate-950 text-slate-300 font-mono text-xs border border-slate-800 whitespace-pre-wrap leading-relaxed max-h-48 overflow-y-auto">
                   {testOutput}
                 </div>
               )}
@@ -420,6 +488,10 @@ export default function AgentProfilePage() {
           agent={agent}
           isOpen={isRentModalOpen}
           onClose={() => setIsRentModalOpen(false)}
+          onHire={() => {
+            setIsRentModalOpen(false);
+            setIsHireModalOpen(true);
+          }}
         />
 
       </div>

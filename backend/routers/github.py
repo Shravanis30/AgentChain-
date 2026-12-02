@@ -1,7 +1,13 @@
+import base64
+import re
+import secrets
 import time
+from urllib.parse import quote, urlencode, urlsplit
+
+import httpx
 import uuid
 from typing import List, Optional, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,8 +19,8 @@ from backend.config import settings
 from backend.db.session import get_db
 from backend.db.models import User, GitHubInstallation, utc_now
 from backend.auth_service.rbac import get_current_user
-from backend.github.app_auth import github_app_auth
-from backend.github.installation_client import installation_client, GitHubInstallationRevokedError
+from backend.github.app_auth import FLOW_TTL, github_app_auth
+from backend.github.installation_client import installation_client, GitHubInstallationRevokedError, personal_installations
 
 logger = logging.getLogger("agentchain.github")
 
@@ -60,21 +66,50 @@ class ReposListResponse(BaseModel):
     repos: List[RepositoryResponse]
 
 
+_FLOW_COOKIE = "agentchain_github_pkce"
+_CONNECTED_ACCOUNTS = "/dashboard/settings/connected-accounts"
+
+
+def _callback_url() -> str:
+    return settings.BACKEND_URL.rstrip("/") + "/api/v1/github/callback"
+
+
+def authorized_installations(user_id: str):
+    query = select(GitHubInstallation).where(GitHubInstallation.user_id == user_id)
+    if settings.ENVIRONMENT != "testing":
+        query = query.where(GitHubInstallation.verified_at.is_not(None))
+    return query.order_by(GitHubInstallation.created_at.desc())
+
+
 @router.get("/install", response_model=GitHubInstallResponse)
 async def get_github_install_url(
-    redirect_path: str = Query("/dashboard/settings/connected-accounts"),
-    current_user: User = Depends(get_current_user)
+    response: Response,
+    redirect_path: str = Query(_CONNECTED_ACCOUNTS),
+    current_user: User = Depends(get_current_user),
 ):
-    """Generates a signed OAuth state token and returns GitHub App installation URL."""
-    state_token = github_app_auth.generate_state_token(
-        user_id=current_user.id,
-        redirect_path=redirect_path
+    if (not redirect_path.startswith("/dashboard/") or "\\" in redirect_path
+            or urlsplit(redirect_path).fragment):
+        raise HTTPException(status_code=400, detail="Invalid GitHub return path.")
+    if not settings.is_github_app_configured:
+        if settings.ENVIRONMENT != "testing":
+            raise HTTPException(status_code=503, detail="Configure the GitHub App credentials before connecting.")
+        state = github_app_auth.generate_state_token(current_user.id, redirect_path)
+        return GitHubInstallResponse(
+            install_url=f"{settings.BACKEND_URL.rstrip('/')}/api/v1/github/dev-redirect?state={state}",
+            state=state,
+        )
+
+    verifier = secrets.token_urlsafe(32)
+    challenge = github_app_auth.challenge(verifier)
+    state = github_app_auth.generate_state_token(current_user.id, redirect_path, challenge)
+    response.set_cookie(
+        _FLOW_COOKIE, verifier, max_age=FLOW_TTL, httponly=True, samesite="lax",
+        secure=_callback_url().startswith("https://"), path="/api/v1/github/callback",
     )
-    if settings.is_github_app_configured:
-        install_url = f"https://github.com/apps/{settings.GITHUB_APP_SLUG}/installations/new?state={state_token}"
-    else:
-        install_url = f"http://localhost:8000/api/v1/github/dev-redirect?state={state_token}"
-    return GitHubInstallResponse(install_url=install_url, state=state_token)
+    response.headers["Cache-Control"] = "no-store"
+    params = urlencode({"client_id": settings.GITHUB_APP_CLIENT_ID, "redirect_uri": _callback_url(),
+                        "state": state, "code_challenge": challenge, "code_challenge_method": "S256"})
+    return GitHubInstallResponse(install_url="https://github.com/login/oauth/authorize?" + params, state=state)
 
 
 @router.get("/dev-redirect")
@@ -83,9 +118,11 @@ async def github_dev_redirect(
     db: AsyncSession = Depends(get_db)
 ):
     """Seamless dev mode redirect endpoint when GITHUB_APP_SLUG is default/unconfigured."""
+    if settings.ENVIRONMENT != "testing":
+        raise HTTPException(status_code=503, detail="Development GitHub fixtures are available only in tests.")
     claims = github_app_auth.verify_state_token(state)
     if not claims or not claims.get("user_id"):
-        return RedirectResponse(url="http://localhost:3000/dashboard/settings/connected-accounts?installed=true", status_code=307)
+        return RedirectResponse(url=f"{settings.FRONTEND_URL.rstrip('/')}/dashboard/settings/connected-accounts?installed=true", status_code=307)
 
     user_id = claims["user_id"]
     redirect_path = claims.get("redirect_path", "/dashboard/settings/connected-accounts")
@@ -114,7 +151,7 @@ async def github_dev_redirect(
     _USER_REPOS_CACHE.pop(user_id, None)
 
     join_char = "&" if "?" in redirect_path else "?"
-    target_url = f"http://localhost:3000{redirect_path}{join_char}installed=true"
+    target_url = f"{settings.FRONTEND_URL.rstrip('/')}{redirect_path}{join_char}installed=true"
     return RedirectResponse(url=target_url, status_code=307)
 
 
@@ -124,6 +161,8 @@ async def connect_dev_github(
     db: AsyncSession = Depends(get_db)
 ):
     """Instantly links a dev/test GitHub installation for testing Repo-Backed agents."""
+    if settings.ENVIRONMENT != "testing":
+        raise HTTPException(status_code=503, detail="Development GitHub fixtures are available only in tests.")
     inst_id = f"inst-dev-{current_user.id[:8]}"
     stmt = select(GitHubInstallation).where(
         GitHubInstallation.user_id == current_user.id,
@@ -150,231 +189,82 @@ async def connect_dev_github(
     return {"status": "success", "message": "Development GitHub installation connected successfully."}
 
 
-async def _auto_sync_real_installations(user_id: str, db: AsyncSession):
-    """Auto-detects and syncs real GitHub App installations from the GitHub API."""
-    if not settings.is_github_app_configured:
-        return
-    try:
-        raw_installations = await installation_client.list_app_installations()
-        if not raw_installations:
-            return
-
-        for item in raw_installations:
-            inst_id = str(item["id"])
-            account = item.get("account", {})
-            login = account.get("login", f"github-user-{inst_id}")
-            acc_type = account.get("type", "User")
-            avatar = account.get("avatar_url", "https://github.com/github.png")
-
-            stmt = select(GitHubInstallation).where(
-                GitHubInstallation.installation_id == inst_id,
-                GitHubInstallation.user_id == user_id
-            )
-            res = await db.execute(stmt)
-            existing = res.scalar_one_or_none()
-
-            if existing:
-                existing.account_login = login
-                existing.account_type = acc_type
-                existing.avatar_url = avatar
-                existing.github_username = login
-
-        await db.commit()
-        _USER_REPOS_CACHE.pop(user_id, None)
-    except Exception as e:
-        await db.rollback()
-        logger.warning(f"Auto-sync of real GitHub installations skipped: {e}")
-
-
 @router.get("/callback")
 async def github_app_callback(
-    installation_id: Optional[str] = Query(None),
+    request: Request,
     code: Optional[str] = Query(None),
     state: Optional[str] = Query(None),
-    setup_action: Optional[str] = Query(None),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
 ):
-    """Callback endpoint for GitHub App installation and OAuth redirects."""
-    logger.info(
-        f"[GitHub Callback] Received params: installation_id={installation_id}, "
-        f"code={'present' if code else 'None'}, state={'present' if state else 'None'}, "
-        f"setup_action={setup_action}"
-    )
+    origin = settings.FRONTEND_URL.rstrip("/")
+    claims = github_app_auth.verify_state_token(state) if state else None
+    verifier = request.cookies.get(_FLOW_COOKIE)
 
-    redirect_path = "/dashboard/settings/connected-accounts"
-    user_id = None
+    def redirect(path, params):
+        separator = "&" if "?" in path else "?"
+        response = RedirectResponse(origin + path + separator + urlencode(params))
+        response.delete_cookie(_FLOW_COOKIE, path="/api/v1/github/callback")
+        return response
 
-    # Step 1: Validate state token if supplied
-    if state:
-        claims = github_app_auth.verify_state_token(state)
-        if claims and claims.get("user_id"):
-            user_id = claims["user_id"]
-            redirect_path = claims.get("redirect_path", "/dashboard/settings/connected-accounts")
-            logger.info(f"[GitHub Callback] Validated state token for user_id={user_id}, redirect_path={redirect_path}")
-        else:
-            logger.warning(f"[GitHub Callback] State token validation failed for state={state[:10]}...")
-            if not installation_id:
-                target_url = f"http://localhost:3000{redirect_path}?error=invalid_state"
-                return RedirectResponse(url=target_url, status_code=307)
-
-    # Step 2: Determine installation_id
-    resolved_installation_id = installation_id
-    if not resolved_installation_id:
-        logger.info("[GitHub Callback] installation_id not in query params; querying active app installations...")
-        try:
-            raw_installations = await installation_client.list_app_installations()
-            if raw_installations:
-                resolved_installation_id = str(raw_installations[0]["id"])
-                logger.info(f"[GitHub Callback] Resolved installation_id from active app installations: {resolved_installation_id}")
-            else:
-                logger.warning("[GitHub Callback] No active installations returned by GitHub App API.")
-        except Exception as e:
-            logger.error(f"[GitHub Callback] Failed to fetch active app installations: {e}")
-
-    if not resolved_installation_id:
-        logger.error("[GitHub Callback] Unable to resolve installation_id from query params or GitHub API.")
-        target_url = f"http://localhost:3000{redirect_path}?error=missing_installation_id"
-        return RedirectResponse(url=target_url, status_code=307)
-
-    # Step 3: If user_id is missing (GitHub stripped state on setup URL), redirect to frontend to link via active browser session
-    if not user_id:
-        join_char = "&" if "?" in redirect_path else "?"
-        target_url = f"http://localhost:3000{redirect_path}{join_char}installation_id={resolved_installation_id}&installed=true"
-        logger.info(f"[GitHub Callback] Forwarding installation to frontend for client-side linking: {target_url}")
-        return RedirectResponse(url=target_url, status_code=307)
-
-    # Step 4: Fetch installation metadata from GitHub API
+    if not (claims and verifier and code and settings.is_github_app_configured
+            and secrets.compare_digest(claims.get("challenge", ""), github_app_auth.challenge(verifier))):
+        return redirect(_CONNECTED_ACCOUNTS, {"error": "invalid_state"})
+    path = claims["redirect_path"]
+    user_id = claims["user_id"]
+    user = await db.get(User, user_id)
+    if not user or not user.is_active:
+        return redirect(_CONNECTED_ACCOUNTS, {"error": "invalid_state"})
     try:
-        details = await installation_client.get_installation_details(resolved_installation_id)
-        logger.info(f"[GitHub Callback] Fetched installation details for account: {details.get('account_login')}")
-    except GitHubInstallationRevokedError:
-        logger.warning(f"[GitHub Callback] Installation {resolved_installation_id} was revoked.")
-        join_char = "&" if "?" in redirect_path else "?"
-        target_url = f"http://localhost:3000{redirect_path}{join_char}install_error=invalid_installation"
-        return RedirectResponse(url=target_url, status_code=307)
-    except Exception as e:
-        logger.warning(f"[GitHub Callback] Could not fetch details for installation {resolved_installation_id}: {e}")
-        details = {
-            "account_login": f"github-user-{resolved_installation_id[:8]}",
-            "account_type": "User",
-            "avatar_url": "https://github.com/github.png",
-        }
+        owned = await personal_installations(code, verifier, _callback_url())
+    except (httpx.HTTPError, ValueError, KeyError):
+        return redirect(path, {"error": "authorization_failed"})
+    if not owned:
+        return redirect(path, {"error": "missing_installation_id"})
 
-    # Step 5: Persist GithubInstallation to database before redirect
-    del_stmt = delete(GitHubInstallation).where(
-        GitHubInstallation.user_id == user_id,
-        GitHubInstallation.installation_id.startswith("inst-dev-")
-    )
-    await db.execute(del_stmt)
-
-    stmt = select(GitHubInstallation).where(
-        GitHubInstallation.user_id == user_id,
-        GitHubInstallation.installation_id == str(resolved_installation_id)
-    )
-    res = await db.execute(stmt)
-    existing = res.scalar_one_or_none()
-
-    if existing:
-        existing.account_login = details["account_login"]
-        existing.account_type = details["account_type"]
-        existing.avatar_url = details.get("avatar_url")
-        existing.github_username = details["account_login"]
-        logger.info(f"[GitHub Callback] Updated existing GitHubInstallation row for user {user_id}")
-    else:
-        inst = GitHubInstallation(
-            id=str(uuid.uuid4()),
-            user_id=user_id,
-            installation_id=str(resolved_installation_id),
-            account_login=details["account_login"],
-            account_type=details["account_type"],
-            github_username=details["account_login"],
-            avatar_url=details.get("avatar_url")
+    for entry in owned:
+        installation_id = str(entry["id"])
+        account = entry["account"]
+        installation = await db.scalar(
+            select(GitHubInstallation).where(
+                GitHubInstallation.user_id == user_id, GitHubInstallation.installation_id == installation_id,
+            )
         )
-        db.add(inst)
-        logger.info(f"[GitHub Callback] Created new GitHubInstallation row for user {user_id}, installation {resolved_installation_id}")
-
+        if installation is None:
+            installation = GitHubInstallation(user_id=user_id, installation_id=installation_id)
+            db.add(installation)
+        installation.account_login = account["login"]
+        installation.account_type = "User"
+        installation.avatar_url = account.get("avatar_url")
+        installation.verified_at = utc_now()
     await db.commit()
     _USER_REPOS_CACHE.pop(user_id, None)
-    logger.info(f"[GitHub Callback] DB write committed successfully. Redirecting browser to {redirect_path}")
-
-    join_char = "&" if "?" in redirect_path else "?"
-    target_url = f"http://localhost:3000{redirect_path}{join_char}installed=true"
-    return RedirectResponse(url=target_url, status_code=307)
+    return redirect(path, {"installed": "true"})
 
 
 @router.post("/installations/link", response_model=InstallationResponse)
 async def link_github_installation(
     req: LinkInstallationRequest,
     current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
 ):
-    """Links a specific GitHub App installation ID to the current authenticated user."""
-    installation_id = str(req.installation_id).strip()
-    try:
-        details = await installation_client.get_installation_details(installation_id)
-    except GitHubInstallationRevokedError:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="GitHub installation is invalid or revoked."
-        )
-    except Exception:
-        details = {
-            "account_login": f"github-user-{installation_id[:8]}",
-            "account_type": "User",
-            "avatar_url": "https://github.com/github.png",
-        }
-
-    # Delete mock installations
-    del_stmt = delete(GitHubInstallation).where(
-        GitHubInstallation.user_id == current_user.id,
-        GitHubInstallation.installation_id.startswith("inst-dev-")
-    )
-    await db.execute(del_stmt)
-
-    stmt = select(GitHubInstallation).where(
-        GitHubInstallation.user_id == current_user.id,
-        GitHubInstallation.installation_id == installation_id
-    )
-    res = await db.execute(stmt)
-    existing = res.scalar_one_or_none()
-
-    if existing:
-        existing.account_login = details["account_login"]
-        existing.account_type = details["account_type"]
-        existing.avatar_url = details.get("avatar_url")
-        inst = existing
-    else:
-        inst = GitHubInstallation(
-            id=str(uuid.uuid4()),
-            user_id=current_user.id,
-            installation_id=installation_id,
-            account_login=details["account_login"],
-            account_type=details["account_type"],
-            github_username=details["account_login"],
-            avatar_url=details.get("avatar_url")
-        )
-        db.add(inst)
-
-    await db.commit()
-    _USER_REPOS_CACHE.pop(current_user.id, None)
-
+    installation = await db.scalar(authorized_installations(current_user.id).where(
+        GitHubInstallation.installation_id == req.installation_id,
+    ))
+    if installation is None:
+        raise HTTPException(status_code=403, detail="Authorize this installation through GitHub first.")
     return InstallationResponse(
-        id=inst.id,
-        installation_id=inst.installation_id,
-        account_login=inst.account_login or inst.github_username or "connected-user",
-        account_type=inst.account_type or "User",
-        avatar_url=inst.avatar_url,
-        created_at=inst.created_at.isoformat()
+        id=installation.id, installation_id=installation.installation_id,
+        account_login=installation.account_login, account_type=installation.account_type,
+        avatar_url=installation.avatar_url, created_at=installation.created_at.isoformat(),
     )
 
 
 @router.post("/installations/sync", response_model=List[InstallationResponse])
 async def sync_github_installations(
     current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
 ):
-    """Syncs real GitHub App installations directly from GitHub API."""
-    await _auto_sync_real_installations(current_user.id, db)
+    _USER_REPOS_CACHE.pop(current_user.id, None)
     return await list_my_installations(current_user=current_user, db=db)
 
 
@@ -389,20 +279,7 @@ async def get_github_repos(
     if cached and cached["expires_at"] > now:
         return cached["data"]
 
-    stmt = select(GitHubInstallation).where(GitHubInstallation.user_id == current_user.id).order_by(GitHubInstallation.created_at.desc())
-    res = await db.execute(stmt)
-    installations = res.scalars().all()
-
-    real_insts = [i for i in installations if not i.installation_id.startswith("inst-dev-")]
-    if not real_insts and settings.is_github_app_configured:
-        await _auto_sync_real_installations(current_user.id, db)
-        stmt = select(GitHubInstallation).where(GitHubInstallation.user_id == current_user.id).order_by(GitHubInstallation.created_at.desc())
-        res = await db.execute(stmt)
-        installations = res.scalars().all()
-        real_insts = [i for i in installations if not i.installation_id.startswith("inst-dev-")]
-
-    if real_insts:
-        installations = real_insts
+    installations = (await db.scalars(authorized_installations(current_user.id))).all()
 
     if not installations:
         empty_response = ReposListResponse(connected=False, installations=[], repos=[])
@@ -444,6 +321,8 @@ async def get_github_repos(
                     )
         except GitHubInstallationRevokedError:
             continue
+        except RuntimeError as error:
+            raise HTTPException(status_code=502, detail=str(error)) from error
 
     if not active_installations:
         empty_response = ReposListResponse(connected=False, installations=[], repos=[])
@@ -460,22 +339,66 @@ async def get_github_repos(
     return response_data
 
 
+@router.get("/contents")
+async def get_repository_contents(
+    repository: str = Query(..., max_length=201),
+    ref: str = Query("", max_length=255),
+    path: str = Query("", max_length=1024),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    segments = path.split("/") if path else []
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository) or any(
+        segment in {"", ".", ".."} or "\\" in segment for segment in segments + repository.split("/")
+    ):
+        raise HTTPException(status_code=400, detail="Invalid repository or file path.")
+    available = await get_github_repos(current_user=current_user, db=db)
+    repo = next((item for item in available.repos if item.full_name.lower() == repository.lower()), None)
+    if repo is None or not repo.installation_id:
+        raise HTTPException(status_code=404, detail="Repository is not available to this account.")
+    try:
+        token = await installation_client.get_installation_access_token(repo.installation_id)
+        if token.startswith("ghs_mock_"):
+            raise RuntimeError("Repository fixture does not provide live file contents.")
+        suffix = "/" + "/".join(quote(segment, safe="") for segment in segments) if segments else ""
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.get(
+                f"https://api.github.com/repos/{repo.full_name}/contents{suffix}",
+                params={"ref": ref or repo.default_branch},
+                headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                         "X-GitHub-Api-Version": "2026-03-10"},
+            )
+            if response.status_code == 404:
+                raise HTTPException(status_code=404, detail="This file or directory is unavailable.")
+            if response.status_code == 403:
+                raise HTTPException(status_code=403, detail="GitHub refused access to this repository content.")
+            response.raise_for_status()
+            payload = response.json()
+    except GitHubInstallationRevokedError as exc:
+        raise HTTPException(status_code=403, detail="GitHub access was revoked. Reconnect the account.") from exc
+    except (httpx.HTTPError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="GitHub contents could not be retrieved.") from exc
+    if isinstance(payload, list):
+        return {"entries": [
+            {"name": item["name"], "path": item["path"], "type": item["type"]}
+            for item in payload if item["type"] in {"file", "dir"}
+        ]}
+    text = None
+    if payload.get("encoding") == "base64" and payload.get("size", 64001) <= 64000:
+        try:
+            text = base64.b64decode(payload["content"]).decode("utf-8")
+        except (ValueError, UnicodeError):
+            pass
+    return {"path": payload.get("path"), "text": text}
+
+
 @router.get("/installations", response_model=List[InstallationResponse])
 async def list_my_installations(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """Lists all active GitHub App installations for the authenticated user."""
-    stmt = select(GitHubInstallation).where(GitHubInstallation.user_id == current_user.id).order_by(GitHubInstallation.created_at.desc())
-    res = await db.execute(stmt)
-    installations = res.scalars().all()
-
-    real_insts = [i for i in installations if not i.installation_id.startswith("inst-dev-")]
-    if not real_insts and settings.is_github_app_configured:
-        await _auto_sync_real_installations(current_user.id, db)
-        stmt = select(GitHubInstallation).where(GitHubInstallation.user_id == current_user.id).order_by(GitHubInstallation.created_at.desc())
-        res = await db.execute(stmt)
-        installations = res.scalars().all()
+    installations = (await db.scalars(authorized_installations(current_user.id))).all()
 
     return [
         InstallationResponse(

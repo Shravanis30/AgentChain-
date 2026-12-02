@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import { motion } from 'framer-motion';
 import { useAuth } from '@/hooks/useAuth';
 import { ConnectButton } from '@/components/wallet/ConnectButton';
-import { Cpu, Mail, Lock, LogIn, AlertCircle, Wallet, ShieldCheck } from 'lucide-react';
+import { Cpu, Mail, Lock, LogIn, AlertCircle, Wallet } from 'lucide-react';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -87,17 +87,6 @@ export default function LoginPage() {
           </p>
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-1">
             <ConnectButton />
-            <button
-              type="button"
-              onClick={() => {
-                setEmail('admin@agentchain.ai');
-                setPassword('AdminChain2026!');
-              }}
-              className="px-4 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 font-mono text-xs font-bold hover:bg-amber-500/20 transition-colors flex items-center space-x-1.5"
-            >
-              <ShieldCheck className="w-4 h-4 text-amber-500" />
-              <span>Fill Admin Credentials</span>
-            </button>
           </div>
         </div>
 

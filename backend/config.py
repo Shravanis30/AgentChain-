@@ -4,37 +4,9 @@ from pathlib import Path
 import logging
 from typing import List
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from pydantic import model_validator
+from pydantic import Field
 
 logger = logging.getLogger("agentchain.config")
-
-_DEFAULT_GITHUB_PRIVATE_KEY = """-----BEGIN RSA PRIVATE KEY-----
-MIIEowIBAAKCAQEAsCWgiOtTpDlVyoQDksatGdRqEsz+WwJ2K4Wjk9yMRfRwr8+m
-nq3mzoYF7omZ7iHfPV8GcxOGCJkWaGzhv3TO22jHgc7KDfty8dwv+zVg53G3p376
-bU7y7zAZHIh806HgPrfQigORuo39wmW3ma9XQyZfVh1zg/eivd1tCTOuf78f+ag7
-kcwkS/n0mOqAk2lKMei3+Hmvr5Uu4CQZ6J54S5zq0KvTjouwCIvgglcLBzeSWv0r
-/dOWb1m2zOkClN5fAvT2FvrMbJ4NsLsB8OflFiq8QFnUvS3qM0nwBnOHfBzR73in
-dkn8zHY+A3DLQK6P5gOEwthNnt2U51+0+/UXewIDAQABAoIBAHUdr20ZuhT4ohfy
-SkXunu0LlDNH5N4x9svdIPOQshtY+QuL7uaWDV3HMm51QslX8AvoAGvG0VkqIAHy
-Uu5vBZJQSkX+bc16H+S7V5OY3ANGUquk+3BuC4wI2Mll3kj/2g8ZPChnUx9MhSoZ
-Y0dlk4lsG/svvbxCjAvdC0ARAragDIlpMiBYjZ+5v4nWDstcdeTXYeNcQzSbtgQO
-MDKQYgm58ijrU1PDAezPZnS34s95sALBc/U6u9GFFlISKIfEqcbccpIxEDinKuZd
-vdpHOzfxhpPGTjWHi5HNIyvBXC6+md56Hxs1Vqx+4Cq3XcGO2Zs1dhmq/HBVHq0x
-plcfDaECgYEA1cVrtlL71PINlLa3zCMkdNRPnMOHybPBeFupnVMw7pZfflRPaLmr
-g2u1kr21CZjmtH3hitDQ33U2CZxxcf3p4P67Ss6ugatnEN9mw7laxHVfUSokToyL
-tjMfbfkIuWZ1a/vNZv4SrM78YQ6OPIBq8NTcrh3vvel4BR5UFWvk5PkCgYEA0vGF
-ULOVHO4JkPFbrH+2gjDJjzwlmHmJRbG0GJXxBK8kR3fCCu6wUV48hb64c3s89AWX
-G4Od4XnPl/M1+NlWFGi/DE+q4Ms0u/KvFPxWBbaiOyZ9VEzGz2BcNJEcCFRQDlMm
-iV8Ocjshr6+M3HX/8g7LoFQVrmRk2ckpNn0UIRMCgYB1/LzyqOKuKdstFZxkY5Ef
-mn9GevVbcod6Mr1vRBdh2EVkqIwbtT7hDnXtRB/D6EyNmlz+DTr72um0bFCBJjAM
-KwycwW63yy7btTI3HProLBAr8CKR6CjEq3rRa/5QtihhLV21Vs5f6u6Jc0s2QXrE
-6ffTclp8a3v+9zpZiG+RoQKBgQDDWH0AHj5Bm0LqokkmNuM6L5oI9kdOq4ZvL0C7
-3+diUhtDv+jHnQFVaPKdXOCNuRvaU277QOitjNOtQMLDn+kyX0pFSWXSZPyB7R0s
-Tv4OrnIQWvWHYs5d7zuURqlyITo9+czfPFMxgAcTHnxREUmjzQXPhO7LIBexA7QR
-zMUeVwKBgH/ILqNcyYlF/MDp7ni/bJ/Zv5HYMOQZLwcrSkFJf0pYTkIA4uzYlIWH
-a5BXNR5EN1h7AMj2KjzoY43NEz+nlQ404nFp605YODY+K7lL3EeGzr5fVP2bfu3x
-+fr02dpcYhAPeF1DF1zqumQBaQwstakmixdR9gntqVqfQdiCV6Fa
------END RSA PRIVATE KEY-----"""
 
 _amoy_deployments = {}
 _deployments_path = Path(__file__).resolve().parent.parent / "contracts" / "deployments" / "amoy.json"
@@ -87,28 +59,31 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
     ANTHROPIC_API_KEY: str = os.getenv("ANTHROPIC_API_KEY", "")
     GOOGLE_API_KEY: str = os.getenv("GOOGLE_API_KEY", "")
-    # GitHub App Credentials (Multi-Tenant Integration)
-    GITHUB_APP_ID: str = os.getenv("GITHUB_APP_ID", "4802496")
-    GITHUB_APP_CLIENT_ID: str = os.getenv("GITHUB_APP_CLIENT_ID", "Iv23liymNV2R7YU7Wtbx")
-    GITHUB_APP_PRIVATE_KEY: str = _DEFAULT_GITHUB_PRIVATE_KEY
-    GITHUB_APP_SLUG: str = os.getenv("GITHUB_APP_SLUG", "agentchainapp")
+    OLLAMA_BASE_URL: str = ""
+    OLLAMA_MODEL: str = "qwen2.5:1.5b"
+    FRONTEND_URL: str = "http://localhost:3000"
+    BACKEND_URL: str = "http://localhost:8000"
 
-    @model_validator(mode="after")
-    def resolve_github_private_key(self) -> 'Settings':
-        if not self.GITHUB_APP_PRIVATE_KEY or "BEGIN" not in self.GITHUB_APP_PRIVATE_KEY:
-            self.GITHUB_APP_PRIVATE_KEY = _DEFAULT_GITHUB_PRIVATE_KEY
-        return self
+    # GitHub App Credentials (Multi-Tenant Integration)
+    GITHUB_APP_ID: str = ""
+    GITHUB_APP_CLIENT_ID: str = ""
+    GITHUB_APP_CLIENT_SECRET: str = ""
+    GITHUB_APP_PRIVATE_KEY: str = ""
+    GITHUB_APP_SLUG: str = ""
 
     @property
     def is_github_app_configured(self) -> bool:
         """Returns True when GitHub App credentials are configured."""
-        if not self.GITHUB_APP_ID or not self.GITHUB_APP_CLIENT_ID:
+        if not self.GITHUB_APP_ID or not self.GITHUB_APP_CLIENT_ID or not self.GITHUB_APP_SLUG:
             return False
         if not self.GITHUB_APP_CLIENT_SECRET or not self.GITHUB_APP_PRIVATE_KEY:
             return False
         if "BEGIN" not in self.GITHUB_APP_PRIVATE_KEY:
             return False
         return True
+
+    ORCHESTRATION_WORKER_ENABLED: bool = True
+    ORCHESTRATION_POLL_SECONDS: float = Field(default=1.0, gt=0)
 
     # Blockchain & Smart Contracts
     POLYGON_RPC_URL: str = os.getenv("POLYGON_RPC_URL", "https://polygon-amoy-bor-rpc.publicnode.com")
@@ -122,6 +97,9 @@ class Settings(BaseSettings):
         _amoy_deployments.get("AgentRegistry", "0x8218bDB16D7E71d4F51D31D6F0e919C1302CD6d1")
     )
     SETTLEMENT_ORACLE_PRIVATE_KEY: str = os.getenv("SETTLEMENT_ORACLE_PRIVATE_KEY", "")
+
+    BLOCKCHAIN_INDEXER_ENABLED: bool = False
+    INDEXER_START_BLOCK: int = Field(default=1, ge=1)
 
     # Event Indexer Configuration
     INDEXER_POLL_INTERVAL_SECONDS: float = float(os.getenv("INDEXER_POLL_INTERVAL_SECONDS", "2.0"))
@@ -164,8 +142,8 @@ settings.validate_security()
 # Emit a loud warning at startup if GitHub App is not properly configured
 if not settings.is_github_app_configured:
     logger.warning(
-        "[AgentChain] GitHub App credentials are missing or using placeholder defaults. "
-        "The 'Connect GitHub App (OAuth)' flow will use dev-redirect mode (no real GitHub OAuth). "
+        "[AgentChain] GitHub App credentials are missing. "
+        "Live GitHub connection requires explicit configuration. "
         "To enable real GitHub OAuth, set: GITHUB_APP_ID, GITHUB_APP_SLUG, GITHUB_APP_CLIENT_ID, "
         "GITHUB_APP_CLIENT_SECRET, GITHUB_APP_PRIVATE_KEY environment variables."
     )

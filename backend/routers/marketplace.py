@@ -115,7 +115,10 @@ async def get_marketplace_agent_profile(
 
     ratings = [r.rating for r in agent.reviews]
     avg_rating = round(sum(ratings) / len(ratings), 1) if ratings else 0.0
-    active_version = agent.versions[-1] if agent.versions else None
+    active_version = next(
+        (version for version in agent.versions if version.id == agent.current_version_id and version.is_active),
+        None,
+    )
 
     return {
         "id": agent.id,
@@ -128,6 +131,7 @@ async def get_marketplace_agent_profile(
         "status": agent.status,
         "rating": avg_rating,
         "total_reviews": len(agent.reviews),
+        "current_version_id": active_version.id if active_version else None,
         "current_version": {
             "version": active_version.version if active_version else "v1.0.0",
             "model_provider": active_version.model_provider if active_version else "openai",

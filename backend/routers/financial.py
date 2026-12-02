@@ -2,10 +2,10 @@ from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from backend.db.session import get_db
-from backend.db.models import User, LedgerAccount, LedgerEntry, Withdrawal
+from backend.db.models import Escrow, Task, User, LedgerAccount, LedgerEntry, Withdrawal
 from backend.auth_service.rbac import get_current_user, require_permission
 from backend.financial.ledger import ledger_service
 from backend.financial.withdrawals import withdrawal_service
@@ -48,6 +48,26 @@ async def get_financial_summary(
         ],
         "withdrawals": withdrawals
     }
+
+@router.get("/escrows")
+async def list_escrow_history(
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+):
+    result = await session.execute(
+        select(Escrow, Task.title).join(Task, Task.id == Escrow.task_id)
+        .where(or_(Escrow.buyer_id == user.id, Escrow.agent_owner_id == user.id))
+        .order_by(Escrow.created_at.desc(), Escrow.id).limit(100)
+    )
+    return [
+        {"id": escrow.id, "task_id": escrow.task_id, "title": title,
+         "role": "buyer" if escrow.buyer_id == user.id else "developer",
+         "status": escrow.status, "chain_id": escrow.chain_id, "amount_usdc": float(escrow.amount_usdc),
+         "deposit_tx_hash": escrow.deposit_tx_hash, "settlement_tx_hash": escrow.settlement_tx_hash,
+         "refund_tx_hash": escrow.refund_tx_hash, "created_at": escrow.created_at.isoformat()}
+        for escrow, title in result
+    ]
+
 
 @router.post("/withdraw", dependencies=[Depends(require_permission("withdrawal:create"))])
 async def request_developer_withdrawal(

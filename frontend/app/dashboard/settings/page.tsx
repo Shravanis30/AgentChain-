@@ -31,7 +31,7 @@ export default function SettingsPage() {
 
   const walletAddress =
     address ||
-    user?.wallets?.[0]?.wallet_address ||
+    user?.wallets?.[0]?.address ||
     (user?.email?.startsWith('0x') ? user.email : null) ||
     'Not Connected';
 

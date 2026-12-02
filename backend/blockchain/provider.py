@@ -2,6 +2,7 @@ import logging
 import asyncio
 from typing import Optional, Dict, Any, List
 from web3 import AsyncWeb3, AsyncHTTPProvider
+from web3.middleware import ExtraDataToPOAMiddleware
 from web3.exceptions import Web3Exception
 
 from backend.config import settings
@@ -20,6 +21,8 @@ class BlockchainProviderService:
         """Initializes or returns active AsyncWeb3 instance."""
         if self._w3 is None:
             self._w3 = AsyncWeb3(AsyncHTTPProvider(self.rpc_url))
+            if self.chain_id in {137, 80002}:
+                self._w3.middleware_onion.inject(ExtraDataToPOAMiddleware, layer=0)
         return self._w3
 
     async def check_connection(self) -> bool:

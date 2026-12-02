@@ -25,6 +25,30 @@ interface CreateAgentFormProps {
   onCreated?: (agentId: string) => void;
 }
 
+const agentTemplates = [
+  {
+    name: 'Research Brief',
+    category: 'research',
+    description: 'Turn supplied notes and sources into a concise research brief.',
+    tags: 'research, synthesis',
+    instructions: 'Summarize the materials supplied by the user. Identify the main findings, cite the supplied sources by name, and distinguish supported conclusions from open questions. Ask for evidence when the materials are insufficient.',
+  },
+  {
+    name: 'Documentation Writer',
+    category: 'general',
+    description: 'Turn project notes into setup guides, READMEs, or release notes.',
+    tags: 'documentation, writing',
+    instructions: 'Write clear technical documentation using the project information provided. Organize setup instructions into ordered steps. Preserve exact commands and configuration names from the input. Flag missing details and avoid inventing commands or features.',
+  },
+  {
+    name: 'Data Extraction',
+    category: 'data_mining',
+    description: 'Extract facts from supplied text into a structured JSON result.',
+    tags: 'data, extraction',
+    instructions: 'Extract the requested fields from the user-provided text. Follow the requested JSON schema, use null for missing values, and preserve names and numbers as written. Ask for the fields to extract if they are unspecified.',
+  },
+];
+
 export function CreateAgentForm({ onCreated }: CreateAgentFormProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -49,8 +73,9 @@ export function CreateAgentForm({ onCreated }: CreateAgentFormProps) {
   const [systemInstructions, setSystemInstructions] = useState(
     'You are an autonomous security analysis agent designed to audit Solidity smart contracts, scan AST structures for reentrancy vulnerabilities, and output structured security reports.'
   );
-  const [modelProvider, setModelProvider] = useState('openai');
-  const [modelName, setModelName] = useState('gpt-4o');
+  const demoModel = process.env.NEXT_PUBLIC_DEMO_MODEL;
+  const [modelProvider, setModelProvider] = useState(demoModel ? 'local' : 'openai');
+  const [modelName, setModelName] = useState(demoModel || 'gpt-4o');
   const [temperature, setTemperature] = useState('0.7');
   const [maxTokens, setMaxTokens] = useState('4096');
 
@@ -74,6 +99,18 @@ export function CreateAgentForm({ onCreated }: CreateAgentFormProps) {
   const [error, setError] = useState<string | null>(null);
 
   const [isConnectingGitHub, setIsConnectingGitHub] = useState(false);
+  const [templateChosen, setTemplateChosen] = useState(false);
+
+  function applyTemplate(template: (typeof agentTemplates)[number]) {
+    setTemplateChosen(true);
+    setName(template.name);
+    setDescription(template.description);
+    setCategory(template.category);
+    setTags(template.tags);
+    setSystemInstructions(template.instructions);
+    setTools({ web_search: false, code_execution: false, shell_access: false, file_io: false });
+    setError(null);
+  }
 
   useEffect(() => {
     // Check GitHub connection availability for current logged in user
@@ -121,24 +158,6 @@ export function CreateAgentForm({ onCreated }: CreateAgentFormProps) {
       }
     } catch (err: any) {
       setError(err.message || 'Failed to initiate GitHub App connection.');
-      setIsConnectingGitHub(false);
-    }
-  };
-
-  const handleConnectDevGitHubInline = async () => {
-    setIsConnectingGitHub(true);
-    setError(null);
-    try {
-      await api.connectDevGitHub();
-      const data = await api.getGitHubRepos();
-      if (data && data.connected && Array.isArray(data.repos) && data.repos.length > 0) {
-        setGitHubRepos(data.repos);
-        setHasGitHubAccess(true);
-        setSelectedRepo(data.repos[0]?.full_name || '');
-      }
-    } catch (err: any) {
-      setError(err.message || 'Failed to connect dev GitHub account.');
-    } finally {
       setIsConnectingGitHub(false);
     }
   };
@@ -193,9 +212,12 @@ export function CreateAgentForm({ onCreated }: CreateAgentFormProps) {
 
       const payload = {
         name,
-        slug: slug || `agent-${Date.now()}`,
+        slug: templateChosen && agentMode === 'PROMPT_CONFIGURED'
+          ? `${slug || 'agent'}-${crypto.randomUUID().slice(0, 8)}`
+          : slug || `agent-${Date.now()}`,
         description,
         category,
+        tags: tags.split(',').map(tag => tag.trim()).filter(Boolean),
         price_per_call_usdc: parsedPrice,
         pricing_model: pricingModel,
         initial_version: {
@@ -240,6 +262,26 @@ export function CreateAgentForm({ onCreated }: CreateAgentFormProps) {
           <AlertCircle className="w-5 h-5 shrink-0" />
           <span>{error}</span>
         </motion.div>
+      )}
+
+      {agentMode === 'PROMPT_CONFIGURED' && (
+        <section aria-labelledby="agent-templates" className="p-6 rounded-3xl glass-panel border border-slate-200 dark:border-slate-800">
+          <h2 id="agent-templates" className="text-lg font-bold text-slate-900 dark:text-white">Start with an agent template</h2>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">Choose a template to fill in editable fields. Running the agent requires a configured model provider.</p>
+          <div className="mt-4 grid gap-3 sm:grid-cols-3">
+            {agentTemplates.map(template => (
+              <button
+                key={template.name}
+                type="button"
+                onClick={() => applyTemplate(template)}
+                className="rounded-xl border border-slate-200 dark:border-slate-700 p-4 text-left hover:border-cyan-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-500"
+              >
+                <span className="block text-sm font-semibold text-slate-900 dark:text-white">{template.name}</span>
+                <span className="mt-1 block text-xs text-slate-600 dark:text-slate-400">{template.description}</span>
+              </button>
+            ))}
+          </div>
+        </section>
       )}
 
       {/* 1. Basic Information */}
@@ -425,19 +467,6 @@ export function CreateAgentForm({ onCreated }: CreateAgentFormProps) {
                 <span>Connect via GitHub App (OAuth)</span>
               </button>
 
-              <button
-                type="button"
-                onClick={handleConnectDevGitHubInline}
-                disabled={isConnectingGitHub}
-                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-purple-300 font-mono text-xs font-bold transition-colors flex items-center justify-center space-x-2 border border-purple-500/30"
-              >
-                {isConnectingGitHub ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Sparkles className="w-4 h-4 text-purple-400" />
-                )}
-                <span>Quick Connect GitHub (Dev/Test)</span>
-              </button>
             </div>
           </div>
         )}
@@ -516,12 +545,17 @@ export function CreateAgentForm({ onCreated }: CreateAgentFormProps) {
               <label className="text-xs font-mono font-bold text-slate-700 dark:text-slate-300">Model Provider</label>
               <select
                 value={modelProvider}
-                onChange={(e) => setModelProvider(e.target.value)}
+                  onChange={(e) => {
+                    const provider = e.target.value;
+                    setModelProvider(provider);
+                    setModelName(provider === 'local' ? (demoModel || 'qwen2.5:1.5b') :
+                      provider === 'anthropic' ? 'claude-3-5-haiku-20241022' : 'gpt-4o');
+                  }}
                 className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white text-xs font-mono min-h-[44px]"
               >
                 <option value="openai">OpenAI</option>
                 <option value="anthropic">Anthropic</option>
-                <option value="google">Google DeepMind</option>
+                <option value="local">Local Ollama (no API key)</option>
               </select>
             </div>
 

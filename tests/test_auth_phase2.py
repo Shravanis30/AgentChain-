@@ -64,10 +64,10 @@ async def test_siwe_replay_attack_prevention(session: AsyncSession, eth_wallet):
     wallet_address = eth_wallet.address
 
     msg = (
-        f"agentchain.ai wants you to sign in with your Ethereum account:\n"
+        f"{settings.SIWE_DOMAIN} wants you to sign in with your Ethereum account:\n"
         f"{wallet_address}\n\n"
         f"Sign in with Ethereum.\n\n"
-        f"URI: https://agentchain.ai\n"
+        f"URI: {settings.SIWE_URI}\n"
         f"Version: 1\n"
         f"Chain ID: 137\n"
         f"Nonce: {nonce}\n"
@@ -102,7 +102,7 @@ async def test_siwe_replay_attack_prevention(session: AsyncSession, eth_wallet):
 async def test_siwe_unsupported_chain_id(session: AsyncSession, eth_wallet):
     nonce = await auth_service.generate_siwe_nonce()
     msg = (
-        f"agentchain.ai wants you to sign in with your Ethereum account:\n"
+        f"{settings.SIWE_DOMAIN} wants you to sign in with your Ethereum account:\n"
         f"{eth_wallet.address}\n\n"
         f"Chain ID: 99999\n" # Unsupported chain
         f"Nonce: {nonce}\n"
@@ -146,7 +146,7 @@ async def test_siwe_address_mismatch_rejection(session: AsyncSession, eth_wallet
     other_acct = Account.create()
     nonce = await auth_service.generate_siwe_nonce()
     msg = (
-        f"agentchain.ai wants you to sign in with your Ethereum account:\n"
+        f"{settings.SIWE_DOMAIN} wants you to sign in with your Ethereum account:\n"
         f"{other_acct.address}\n\n" # Mismatched inside message body
         f"Nonce: {nonce}\n"
     )
@@ -167,7 +167,7 @@ async def test_siwe_address_mismatch_rejection(session: AsyncSession, eth_wallet
 async def test_siwe_expired_message_rejection(session: AsyncSession, eth_wallet):
     nonce = await auth_service.generate_siwe_nonce()
     msg = (
-        f"agentchain.ai wants you to sign in with your Ethereum account:\n"
+        f"{settings.SIWE_DOMAIN} wants you to sign in with your Ethereum account:\n"
         f"{eth_wallet.address}\n\n"
         f"Nonce: {nonce}\n"
         f"Expiration Time: 2020-01-01T00:00:00Z\n" # Expired!

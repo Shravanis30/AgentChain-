@@ -36,6 +36,25 @@ function ConnectedAccountsContent() {
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [repos, setRepos] = useState<Awaited<ReturnType<typeof api.getGitHubRepos>>['repos']>([]);
+  const [repository, setRepository] = useState('');
+  const [branch, setBranch] = useState('');
+  const [currentPath, setCurrentPath] = useState('');
+  const [contents, setContents] = useState<Awaited<ReturnType<typeof api.getGitHubContents>>>();
+  const [browseError, setBrowseError] = useState('');
+
+  useEffect(() => {
+    setContents(undefined);
+    setBrowseError('');
+    if (!repository) return;
+    let active = true;
+    api.getGitHubContents(repository, branch, currentPath).then((result) => {
+      if (active) setContents(result);
+    }).catch((cause) => {
+      if (active) setBrowseError(cause.message);
+    });
+    return () => { active = false; };
+  }, [repository, branch, currentPath]);
 
   useEffect(() => {
     const init = async () => {
@@ -83,6 +102,7 @@ function ConnectedAccountsContent() {
       // Also fetch repo data to show repo counts per installation
       const reposData = await api.getGitHubRepos();
       if (reposData && Array.isArray(reposData.repos)) {
+        setRepos(reposData.repos);
         setTotalReposCount(reposData.repos.length);
         const counts: Record<string, number> = {};
         for (const repo of reposData.repos) {
@@ -94,7 +114,7 @@ function ConnectedAccountsContent() {
         setRepoCounts(counts);
       }
     } catch (err: any) {
-      console.warn('Failed to load GitHub installations:', err);
+      setError(err.message || 'Could not load GitHub installations.');
     } finally {
       setIsLoading(false);
     }
@@ -125,20 +145,6 @@ function ConnectedAccountsContent() {
       }
     } catch (err: any) {
       setError(err.message || 'Failed to initiate GitHub App connection.');
-      setIsConnecting(false);
-    }
-  };
-
-  const handleConnectDevGitHub = async () => {
-    setIsConnecting(true);
-    setError(null);
-    try {
-      await api.connectDevGitHub();
-      setSuccessMsg('Development GitHub account connected successfully.');
-      await fetchInstallations();
-    } catch (err: any) {
-      setError(err.message || 'Failed to connect development GitHub account.');
-    } finally {
       setIsConnecting(false);
     }
   };
@@ -196,15 +202,6 @@ function ConnectedAccountsContent() {
               <span>{isSyncing ? 'Syncing...' : 'Sync GitHub'}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={handleConnectDevGitHub}
-              disabled={isConnecting}
-              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-purple-300 font-mono text-xs font-bold border border-purple-500/30 transition-colors inline-flex items-center space-x-1.5 min-h-[44px]"
-            >
-              <GitBranch className="w-3.5 h-3.5 text-purple-400" />
-              <span>Quick Connect (Dev)</span>
-            </button>
 
             <button
               type="button"
@@ -305,14 +302,6 @@ function ConnectedAccountsContent() {
                 <span>Connect via GitHub App (OAuth)</span>
               </button>
 
-              <button
-                type="button"
-                onClick={handleConnectDevGitHub}
-                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-slate-800 text-purple-300 font-mono text-xs font-bold border border-purple-500/30 hover:bg-slate-700 transition-all inline-flex items-center justify-center space-x-2 min-h-[44px]"
-              >
-                <GitBranch className="w-4 h-4 text-purple-400" />
-                <span>Quick Connect (Dev/Test)</span>
-              </button>
             </div>
           </div>
         ) : (
@@ -381,6 +370,46 @@ function ConnectedAccountsContent() {
           </div>
         )}
       </div>
+      {repos.length > 0 && (
+        <section className="min-w-0 space-y-4 rounded-2xl border border-slate-500/40 p-4">
+          <h2 className="text-lg font-semibold">Repository files</h2>
+          <label className="block text-sm">Repository
+            <select value={repository} className="mt-1 block w-full rounded border p-2 dark:bg-slate-900"
+              onChange={(event) => {
+                setRepository(event.target.value);
+                setBranch(repos.find((repo) => repo.full_name === event.target.value)?.default_branch || '');
+                setCurrentPath('');
+              }}>
+              <option value="">Select a repository</option>
+              {repos.map((repo) => <option key={repo.full_name}>{repo.full_name}</option>)}
+            </select>
+          </label>
+          {repository && (
+            <div className="space-y-2">
+              <p className="break-all text-sm">{branch} · /{currentPath}</p>
+              {currentPath && (
+                <button type="button" className="underline"
+                  onClick={() => setCurrentPath(currentPath.split('/').slice(0, -1).join('/'))}>
+                  Parent folder
+                </button>
+              )}
+              {browseError && <p role="alert">{browseError}</p>}
+              {!contents && !browseError && <p role="status">Loading repository contents…</p>}
+              {contents?.entries?.map((entry) => (
+                <button type="button" key={entry.path} onClick={() => setCurrentPath(entry.path)}
+                  className="block max-w-full break-all text-left underline">
+                  {entry.name}{entry.type === 'dir' ? '/' : ''}
+                </button>
+              ))}
+              {contents && !contents.entries && (
+                <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded bg-slate-900 p-3 text-slate-100">
+                  {contents.text ?? 'Text preview is unavailable for this file.'}
+                </pre>
+              )}
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }

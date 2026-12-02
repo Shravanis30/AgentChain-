@@ -44,18 +44,17 @@ class BlockchainTransactionService:
         tx_dict["maxPriorityFeePerGas"] = max_priority_fee
         tx_dict["chainId"] = self.chain_id
 
-        try:
-            estimated_gas = await w3.eth.estimate_gas(tx_dict)
-            tx_dict["gas"] = int(estimated_gas * 1.2) # 20% buffer
-        except Exception as e:
-            logger.warning(f"Gas estimation failed, using fallback 300,000 limit: {e}")
-            tx_dict["gas"] = 300000
+        estimated_gas = await w3.eth.estimate_gas(tx_dict)
+        tx_dict["gas"] = (estimated_gas * 120 + 99) // 100
 
         return tx_dict
 
     async def send_signed_transaction(self, tx_dict: Dict[str, Any], account: Account) -> str:
         """Signs and broadcasts transaction to JSON-RPC node."""
         w3 = provider_service.get_w3()
+        if await w3.eth.chain_id != self.chain_id:
+            raise RuntimeError("Settlement RPC chain does not match the configured network.")
+        tx_dict["from"] = account.address
         nonce = await w3.eth.get_transaction_count(account.address, "pending")
         tx_dict["nonce"] = nonce
 

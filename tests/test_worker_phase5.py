@@ -76,3 +76,121 @@ async def test_atomic_job_leasing_and_lease_expiration_recovery(session: AsyncSe
     reclaimed_job, _ = claim3
     assert reclaimed_job.lease_owner == "worker-2"
     assert reclaimed_job.attempt_count == 2
+
+
+@pytest.mark.asyncio
+async def test_submitted_dag_passes_results_to_dependents_and_completes(session, monkeypatch):
+    from backend.agent_engine.llm_providers import llm_provider_factory
+    from backend.db.models import Agent, AgentVersion
+    from backend.routers.tasks import SubmitTaskSchema, submit_multi_agent_task
+
+    user = User(full_name="Workflow owner")
+    session.add(user)
+    await session.flush()
+    agent = Agent(owner_id=user.id, name="Documentation", slug="documentation",
+                  description="Documentation workflows", category="general", status="PUBLISHED")
+    session.add(agent)
+    await session.flush()
+    version = AgentVersion(agent_id=agent.id, version="v1.0.0", system_instructions="Write documentation.")
+    session.add(version)
+    await session.flush()
+    agent.current_version_id = version.id
+    requests = []
+
+    class Provider:
+        async def generate_response(self, **arguments):
+            requests.append(arguments)
+            return {"output_text": f"Document output {len(requests)}", "total_tokens": 7, "cost_usdc": 0}
+
+    monkeypatch.setattr(llm_provider_factory, "get_provider", lambda _: Provider())
+    response = await submit_multi_agent_task(
+        req=SubmitTaskSchema(title="Write a guide", user_prompt="Write a setup guide for new developers."),
+        user=user, session=session,
+    )
+    assert response["current_status"] == "QUEUED"
+    assert not requests
+    for _ in range(3):
+        assert await worker_daemon.process_next_job(session)
+    assert not await worker_daemon.process_next_job(session)
+
+    task = await session.get(Task, response["task_id"], populate_existing=True)
+    assert task.status == "COMPLETED"
+    assert task.proof_of_task_hash.startswith("0x")
+    assert [step.status for step in task.steps] == ["COMPLETED"] * 3
+    assert [step.output_result for step in task.steps] == [f"Document output {i}" for i in range(1, 4)]
+    assert requests[0]["rag_context"] is None
+    assert "Document output 1" in requests[1]["rag_context"]
+    assert "Document output 2" in requests[2]["rag_context"]
+    assert "Document output 3" in task.final_output
+
+
+@pytest.mark.asyncio
+async def test_failed_workflow_exposes_reason_and_skips_unrun_steps(session):
+    from backend.routers.tasks import SubmitTaskSchema, submit_multi_agent_task
+
+    user = User(full_name="Workflow owner")
+    session.add(user)
+    await session.flush()
+    response = await submit_multi_agent_task(
+        req=SubmitTaskSchema(title="Write a guide", user_prompt="Write a setup guide for new developers."),
+        user=user, session=session,
+    )
+    assert await worker_daemon.process_next_job(session)
+    assert not await worker_daemon.process_next_job(session)
+    task = await session.get(Task, response["task_id"], populate_existing=True)
+    assert task.status == "FAILED"
+    assert task.error_message == "Publish an agent before submitting a task."
+    assert [step.status for step in task.steps] == ["FAILED", "SKIPPED", "SKIPPED"]
+
+
+@pytest.mark.asyncio
+async def test_fork_join_retry_after_worker_lease_expires(session, monkeypatch):
+    from backend.agent_engine.llm_providers import LLMProviderError, llm_provider_factory
+    from backend.db.models import Agent, AgentVersion
+    from backend.orchestrator.worker import WorkerDaemonService
+    from backend.routers.tasks import SubmitTaskSchema, dag_builder, submit_multi_agent_task
+
+    user = User(full_name="Workflow owner")
+    session.add(user)
+    await session.flush()
+    for name in ("research", "general", "security"):
+        agent = Agent(owner_id=user.id, name=name, slug=name, description="Test agent",
+                      category=name, status="PUBLISHED")
+        session.add(agent)
+        await session.flush()
+        version = AgentVersion(agent_id=agent.id, version="v1.0.0", system_instructions=name)
+        session.add(version)
+        await session.flush()
+        agent.current_version_id = version.id
+
+    plan = dag_builder.construct_dag_from_intent("Write a guide.")
+    # Two independent roots feed one review step.
+    plan["edges"][0]["child_node_id"] = plan["nodes"][2]["id"]
+    monkeypatch.setattr(dag_builder, "construct_dag_from_intent", lambda _prompt: plan)
+    calls = []
+
+    class Provider:
+        async def generate_response(self, *, system_instructions, rag_context, **_arguments):
+            calls.append((system_instructions, rag_context))
+            if len(calls) == 1:
+                raise LLMProviderError("Temporary provider failure")
+            return {"output_text": f"{system_instructions} result", "total_tokens": 0, "cost_usdc": 0}
+
+    monkeypatch.setattr(llm_provider_factory, "get_provider", lambda _name: Provider())
+    response = await submit_multi_agent_task(
+        req=SubmitTaskSchema(title="Write a guide", user_prompt="Write a short developer setup guide."),
+        user=user, session=session,
+    )
+    interrupted_job, _ = await queue_service.claim_job_lease(session, "interrupted-worker")
+    interrupted_job.lease_expires_at = utc_now() - timedelta(seconds=1)
+    await session.commit()
+    restarted = WorkerDaemonService("restarted-worker")
+    for _ in range(4):
+        assert await restarted.process_next_job(session)
+    assert not await restarted.process_next_job(session)
+    task = await session.get(Task, response["task_id"], populate_existing=True)
+    assert task.status == "COMPLETED"
+    assert sorted(name for name, _ in calls) == ["general", "research", "research", "security"]
+    assert all(context is None for _, context in calls[:-1])
+    assert "research result" in calls[-1][1]
+    assert "general result" in calls[-1][1]

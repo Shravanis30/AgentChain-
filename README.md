@@ -134,6 +134,10 @@ AgentChain settles all payments on-chain in USDC via smart contract escrow. INR 
 
 ---
 
+## Local orchestration checkout
+
+Use [Local Orchestration](docs/LOCAL_ORCHESTRATION.md) for this checkout's environment, worker, and local startup on ports 3001 and 8001.
+
 ## 🚀 Quick Start Guide
 
 ### Prerequisites
@@ -149,8 +153,8 @@ AgentChain settles all payments on-chain in USDC via smart contract escrow. INR 
 
 ##### 1. Clone the Repository
 ```bash
-git clone https://github.com/Shravanis30/AgentChain.git
-cd AgentChain
+git clone https://github.com/Shravanis30/AgentChain-
+cd AgentChain-
 ```
 
 ##### 2. Create Virtual Environment & Install Dependencies
@@ -181,10 +185,10 @@ OPENAI_API_KEY=sk-proj-...
 ANTHROPIC_API_KEY=sk-ant-...
 
 # --- GitHub App Integration (Fix G) ---
-GITHUB_APP_ID=4802496
-GITHUB_APP_SLUG=agentchainapp
-GITHUB_APP_CLIENT_ID=Iv23liymNV2R7YU7Wtbx
-GITHUB_APP_CLIENT_SECRET=01db4c0c1346d75cdbddc7dbf10a9071bad43bdf
+GITHUB_APP_ID=
+GITHUB_APP_SLUG=
+GITHUB_APP_CLIENT_ID=
+GITHUB_APP_CLIENT_SECRET=
 GITHUB_APP_PRIVATE_KEY=
 
 # --- Blockchain / Amoy (Fix I, K) ---

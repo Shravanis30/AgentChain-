@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import time
@@ -13,24 +14,36 @@ class RedisService:
 
     def __init__(self):
         self._client: Optional[aioredis.Redis] = None
+        self._client_loop: asyncio.AbstractEventLoop | None = None
         self._fallback_memory: Dict[str, Dict[str, Any]] = {}
         self._fallback_blacklisted_jtis: Dict[str, float] = {}
         self._fallback_used_signatures: Dict[str, float] = {}
 
     async def get_client(self) -> Optional[aioredis.Redis]:
         """Lazy initialization of async Redis client."""
-        if self._client is None and settings.REDIS_URL:
-            try:
-                client = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
-                await client.ping()
-                self._client = client
-                logger.info("Connected to Redis successfully.")
-            except Exception as e:
-                logger.warning(f"Could not connect to Redis at {settings.REDIS_URL}: {str(e)}.")
-                if settings.ENVIRONMENT == "production":
-                    raise RuntimeError("Production failure: Redis is required for SIWE nonce security and rate limiting.")
-                self._client = None
-        return self._client
+        if not settings.REDIS_URL:
+            return None
+        loop = asyncio.get_running_loop()
+        if self._client is not None and self._client_loop is loop:
+            return self._client
+        client = aioredis.from_url(
+            settings.REDIS_URL, decode_responses=True, socket_connect_timeout=2, socket_timeout=2,
+        )
+        try:
+            await client.ping()
+        except Exception as exc:
+            await client.aclose()
+            logger.warning("Could not connect to Redis: %s", type(exc).__name__)
+            if settings.ENVIRONMENT == "production":
+                raise RuntimeError("Redis is required for authentication.") from exc
+            return None
+        self._client, self._client_loop = client, loop
+        return client
+
+    async def close(self) -> None:
+        if self._client is not None and self._client_loop is asyncio.get_running_loop():
+            await self._client.aclose()
+            self._client = self._client_loop = None
 
     # ---------------------------------------------------------------------------
     # 1. SIWE NONCE LIFECYCLE MANAGEMENT (Atomic single-use)
@@ -41,7 +54,7 @@ class RedisService:
         payload = json.dumps(metadata)
 
         if client:
-            await client.setex(key, ttl, payload)
+            await client.set(key, payload, ex=ttl)
         else:
             # Fallback for dev/testing environment when Redis daemon is off
             self._fallback_memory[nonce] = {
@@ -60,7 +73,7 @@ class RedisService:
                 try:
                     return json.loads(val)
                 except Exception:
-                    return {"valid": True}
+                    return None
             return None
         else:
             entry = self._fallback_memory.pop(nonce, None)
@@ -90,7 +103,7 @@ class RedisService:
         key = f"siwe:sig:{sig_hash}"
 
         if client:
-            await client.setex(key, ttl, "1")
+            await client.set(key, "1", ex=ttl)
         else:
             self._fallback_used_signatures[sig_hash] = time.time() + ttl
 
@@ -102,7 +115,7 @@ class RedisService:
         key = f"token:revoked:{jti}"
 
         if client:
-            await client.setex(key, ttl, "1")
+            await client.set(key, "1", ex=ttl)
         else:
             self._fallback_blacklisted_jtis[jti] = time.time() + ttl
 
@@ -126,9 +139,8 @@ class RedisService:
         key = f"rate:{identifier}"
 
         if client:
-            current = await client.incr(key)
-            if current == 1:
-                await client.expire(key, window_seconds)
+            async with client.pipeline(transaction=True) as pipeline:
+                current, _ = await pipeline.incr(key).expire(key, window_seconds, nx=True).execute()
             return current > max_requests
         else:
             # Primitive fallback rate limit check for local dev

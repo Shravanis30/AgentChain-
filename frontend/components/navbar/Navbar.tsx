@@ -116,7 +116,7 @@ export function Navbar() {
               {mounted && (
                 <button
                   onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-                  className="p-2.5 rounded-lg bg-slate-100 dark:bg-slate-800/60 hover:bg-slate-200 dark:hover:bg-slate-700/60 text-slate-700 dark:text-slate-400 hover:text-cyan-600 dark:hover:text-cyan-400 transition-all border border-slate-200 dark:border-slate-700/50 shadow-sm min-h-[44px] min-w-[44px] flex items-center justify-center"
+                  className="hidden sm:flex p-2.5 rounded-lg bg-slate-100 dark:bg-slate-800/60 hover:bg-slate-200 dark:hover:bg-slate-700/60 text-slate-700 dark:text-slate-400 hover:text-cyan-600 dark:hover:text-cyan-400 transition-all border border-slate-200 dark:border-slate-700/50 shadow-sm min-h-[44px] min-w-[44px] items-center justify-center"
                   aria-label="Toggle Dark/Light Mode"
                 >
                   {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-700" />}
@@ -216,8 +216,7 @@ export function Navbar() {
               </Link>
             ))}
 
-            {/* Secondary Links: Full row on xl (>=1280px) */}
-            <div className="hidden xl:flex items-center space-x-5">
+            <div className={isAuthenticated ? 'hidden' : 'hidden xl:flex items-center gap-4 whitespace-nowrap'}>
               {secondaryNavLinks.map((link) => (
                 <a
                   key={link.name}
@@ -229,8 +228,7 @@ export function Navbar() {
               ))}
             </div>
 
-            {/* Secondary Links: "More" Dropdown on lg (1024px-1279px) */}
-            <div className="relative xl:hidden" ref={dropdownRef}>
+            <div className={isAuthenticated ? 'relative' : 'relative xl:hidden'} ref={dropdownRef}>
               <button
                 onClick={() => setMoreDropdownOpen(!moreDropdownOpen)}
                 className="text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-cyan-600 dark:hover:text-cyan-400 transition-colors px-2.5 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800/60 flex items-center space-x-1 min-h-[44px]"
@@ -294,8 +292,7 @@ export function Navbar() {
               </button>
             )}
 
-            {/* RainbowKit Wallet Connect: Always visible on mobile & desktop */}
-            <div className="shrink-0 flex items-center">
+            <div className="hidden sm:flex shrink-0 items-center">
               <ConnectButton />
             </div>
 
@@ -349,6 +346,7 @@ export function Navbar() {
           ))}
 
           <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+            <div className="sm:hidden"><ConnectButton /></div>
             {!isAuthenticated ? (
               <Link
                 href="/login"
