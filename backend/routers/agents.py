@@ -56,7 +56,7 @@ class UpdateAgentSchema(BaseModel):
     name: Optional[str] = None
     description: Optional[str] = None
     category: Optional[str] = None
-    price_per_call_usdc: Optional[float] = None
+    price_per_call_usdc: Optional[float] = Field(default=None, gt=0)
     pricing_model: Optional[str] = None
 
 def _owner_info(owner: Optional[User]) -> tuple[Optional[str], Optional[str]]:
@@ -363,7 +363,12 @@ async def update_agent_draft(
     session.add(audit)
     await session.commit()
 
-    return {"status": "success", "agent_id": agent.id, "name": agent.name}
+    return {
+        "status": "success",
+        "agent_id": agent.id,
+        "name": agent.name,
+        "price_per_call_usdc": float(agent.price_per_call_usdc),
+    }
 
 class UpdateToolPermissionsSchema(BaseModel):
     tool_permissions: List[CreateToolPermissionSchema]

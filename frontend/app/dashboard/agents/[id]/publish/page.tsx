@@ -16,6 +16,9 @@ import {
   Loader2,
   Cpu,
   Terminal,
+  Pencil,
+  Check,
+  X,
 } from 'lucide-react';
 import { api } from '@/lib/api-client';
 import { ValidatorResult } from '@/components/agents/ValidatorResult';
@@ -24,7 +27,7 @@ import { useINR } from '@/lib/currency';
 import { CurrencyDisclaimer } from '@/components/common/CurrencyDisclaimer';
 
 export default function PublishAgentPage() {
-  const { formatAsINR } = useINR();
+  const { formatAsINR, toUSDC, rate } = useINR();
   const params = useParams();
   const agentId = params.id as string;
 
@@ -37,6 +40,10 @@ export default function PublishAgentPage() {
   const [isSubmittingReview, setIsSubmittingReview] = useState<boolean>(false);
   const [reviewMessage, setReviewMessage] = useState<string | null>(null);
   const [hasDeployedWorkspace, setHasDeployedWorkspace] = useState<boolean>(false);
+  const [isEditingPrice, setIsEditingPrice] = useState<boolean>(false);
+  const [priceInputINR, setPriceInputINR] = useState<string>('');
+  const [isSavingPrice, setIsSavingPrice] = useState<boolean>(false);
+  const [priceError, setPriceError] = useState<string | null>(null);
 
   useEffect(() => {
     if (agentId) {
@@ -49,6 +56,9 @@ export default function PublishAgentPage() {
     try {
       const data = await api.getAgentDetail(agentId);
       setAgent(data);
+      if (data?.price_per_call_usdc && rate > 0) {
+        setPriceInputINR(String(Math.max(1, Math.round(data.price_per_call_usdc * rate))));
+      }
       if (data?.status === 'VALIDATED' || data?.status === 'PENDING_REVIEW' || data?.status === 'APPROVED' || data?.status === 'PUBLISHED') {
         setIsValidated(true);
       }
@@ -143,13 +153,90 @@ export default function PublishAgentPage() {
                   <span className="text-[10px] font-mono text-slate-500 uppercase">{agent.category}</span>
                 </div>
               </div>
-              <div className="text-right">
-                <div className="text-xs font-mono font-bold text-slate-900 dark:text-white">
-                  {formatAsINR(agent.price_per_call_usdc || 0.05)} / call
-                </div>
-                <div className="text-[10px] font-mono text-slate-400">
-                  (≈ ${(agent.price_per_call_usdc || 0.05).toFixed(2)} USDC)
-                </div>
+              <div className="text-right space-y-1">
+                {isEditingPrice ? (
+                  <div className="flex flex-col items-end gap-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-mono text-slate-400">₹</span>
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={priceInputINR}
+                        onChange={(e) => {
+                          setPriceInputINR(e.target.value);
+                          setPriceError(null);
+                        }}
+                        className="w-24 px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-900 border border-cyan-500/50 text-xs font-mono text-slate-900 dark:text-white focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={isSavingPrice}
+                        onClick={async () => {
+                          const parsedInr = parseFloat(priceInputINR);
+                          if (!parsedInr || parsedInr < 1) {
+                            setPriceError('Enter at least ₹1');
+                            return;
+                          }
+                          const newUsdc = Number(toUSDC(parsedInr).toFixed(6));
+                          setIsSavingPrice(true);
+                          setPriceError(null);
+                          try {
+                            const updated = await api.updateAgent(agentId, { price_per_call_usdc: newUsdc });
+                            setAgent((prev: any) => ({ ...prev, price_per_call_usdc: updated.price_per_call_usdc }));
+                            setIsEditingPrice(false);
+                          } catch (err: any) {
+                            setPriceError(err?.message || 'Failed to update price');
+                          } finally {
+                            setIsSavingPrice(false);
+                          }
+                        }}
+                        className="p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50"
+                        title="Save price"
+                      >
+                        {isSavingPrice ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsEditingPrice(false);
+                          setPriceError(null);
+                        }}
+                        className="p-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700"
+                        title="Cancel"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="text-[10px] font-mono text-slate-400">
+                      ≈ {toUSDC(parseFloat(priceInputINR) || 0).toFixed(4)} USDC / call
+                    </div>
+                    {priceError && <div className="text-[10px] font-mono text-rose-500">{priceError}</div>}
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-end gap-2">
+                      <div className="text-xs font-mono font-bold text-slate-900 dark:text-white">
+                        {formatAsINR(agent.price_per_call_usdc || 0.05)} / call
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPriceInputINR(String(Math.max(1, Math.round((agent.price_per_call_usdc || 0.05) * rate))));
+                          setPriceError(null);
+                          setIsEditingPrice(true);
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-600 dark:text-cyan-400 text-[10px] font-mono font-bold border border-cyan-500/30 transition-colors"
+                      >
+                        <Pencil className="w-2.5 h-2.5" />
+                        <span>Edit</span>
+                      </button>
+                    </div>
+                    <div className="text-[10px] font-mono text-slate-400">
+                      (≈ ${(agent.price_per_call_usdc || 0.05).toFixed(2)} USDC)
+                    </div>
+                  </>
+                )}
               </div>
             </div>
 

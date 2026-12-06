@@ -118,3 +118,49 @@ async def test_agent_unvalidated_submission_denial(session: AsyncSession):
         await submit_agent_for_review(agent_id=agent_id, user=user, session=session)
     assert exc_info.value.status_code == 400
     assert "run validation first" in str(exc_info.value.detail).lower()
+
+
+@pytest.mark.asyncio
+async def test_update_agent_price_per_call(session: AsyncSession):
+    from backend.routers.agents import update_agent_draft, UpdateAgentSchema
+
+    owner = User(full_name="Agent Owner", email="owner@agentchain.ai")
+    other = User(full_name="Other User", email="other@agentchain.ai")
+    session.add_all([owner, other])
+    await session.flush()
+
+    created = await create_agent(
+        req=CreateAgentSchema(
+            name="GPT Researcher",
+            slug="gpt-researcher-price-test",
+            description="Research agent",
+            category="research",
+            price_per_call_usdc=3.22,
+            initial_version=CreateAgentVersionSchema(
+                version="v1.0.0",
+                system_instructions="Research concisely.",
+                model_provider="groq",
+                model_name="llama-3.3-70b-versatile",
+            ),
+        ),
+        user=owner,
+        session=session,
+    )
+    agent_id = created["agent_id"]
+
+    updated = await update_agent_draft(
+        agent_id=agent_id,
+        req=UpdateAgentSchema(price_per_call_usdc=0.537057),
+        user=owner,
+        session=session,
+    )
+    assert updated["price_per_call_usdc"] == pytest.approx(0.537057)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await update_agent_draft(
+            agent_id=agent_id,
+            req=UpdateAgentSchema(price_per_call_usdc=1.0),
+            user=other,
+            session=session,
+        )
+    assert exc_info.value.status_code == 403

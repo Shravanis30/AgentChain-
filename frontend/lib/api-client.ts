@@ -488,6 +488,25 @@ export const api = {
     });
   },
 
+  updateAgent: async (
+    agentId: string,
+    payload: {
+      name?: string;
+      description?: string;
+      category?: string;
+      price_per_call_usdc?: number;
+      pricing_model?: string;
+    }
+  ) => {
+    return apiFetch<{ status: string; agent_id: string; name: string; price_per_call_usdc: number }>(
+      `/api/v1/agents/${agentId}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+
   updateAgentPermissions: async (agentId: string, toolPermissions: any[]) => {
     return apiFetch<any>(`/api/v1/agents/${agentId}/permissions`, {
       method: 'PATCH',
