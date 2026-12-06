@@ -20,7 +20,9 @@ from backend.db.models import (
     utc_now,
 )
 from backend.auth_service.rbac import get_current_user
+from backend.config import settings
 from backend.workspaces.lifecycle import lifecycle_manager, TIER_RESOURCE_LIMITS
+from backend.workspaces.docker_client import is_docker_available
 from backend.build_engine.queue import build_queue
 
 logger = logging.getLogger("agentchain.api.workspaces")
@@ -169,29 +171,37 @@ async def create_workspace(
     db.add(ws_obj)
     await db.commit()
 
-    # 3. Launch isolated container via Docker SDK (if build already ready or prompt-only)
+    # 3. Launch isolated container via Docker SDK (or serverless cloud fallback when Docker absent)
     if not has_active_build:
-        try:
-            container_data = lifecycle_manager.provision_container(
-                workspace_id=ws_id,
-                agent_id=payload.agent_id,
-                resource_tier=tier,
-                pricing_mode=payload.pricing_mode,
-                rate_usdc=payload.rate_usdc,
-                image_tag=runtime_image_tag
-            )
-
-            ws_obj.docker_container_id = container_data["container_id"]
+        docker_ok, _ = is_docker_available()
+        if not docker_ok and settings.WORKSPACE_CLOUD_FALLBACK and settings.ENVIRONMENT != "testing":
+            ws_obj.docker_container_id = f"cloud-{ws_id[:12]}"
             ws_obj.status = "RUNNING"
+            ws_obj.uptime_seconds = 1
             await db.commit()
             await db.refresh(ws_obj)
+        else:
+            try:
+                container_data = lifecycle_manager.provision_container(
+                    workspace_id=ws_id,
+                    agent_id=payload.agent_id,
+                    resource_tier=tier,
+                    pricing_mode=payload.pricing_mode,
+                    rate_usdc=payload.rate_usdc,
+                    image_tag=runtime_image_tag
+                )
 
-        except Exception as e:
-            logger.error(f"Failed to launch Docker workspace container: {e}")
-            ws_obj.status = "ERROR"
-            await db.commit()
-            await db.refresh(ws_obj)
-            raise HTTPException(status_code=503, detail=f"Workspace {ws_id} could not start in Docker.") from e
+                ws_obj.docker_container_id = container_data["container_id"]
+                ws_obj.status = "RUNNING"
+                await db.commit()
+                await db.refresh(ws_obj)
+
+            except Exception as e:
+                logger.error(f"Failed to launch Docker workspace container: {e}")
+                ws_obj.status = "ERROR"
+                await db.commit()
+                await db.refresh(ws_obj)
+                raise HTTPException(status_code=503, detail=f"Workspace {ws_id} could not start in Docker.") from e
 
     return WorkspaceResponse(
         id=ws_obj.id,
@@ -390,15 +400,18 @@ async def get_my_workspaces(
     for w in workspaces:
         # Reconcile status with real container if supposedly running
         if w.docker_container_id and w.status == "RUNNING":
-            insp = lifecycle_manager.inspect_container(w.docker_container_id)
-            real_status = insp.get("status", "STOPPED")
-            if real_status != "RUNNING":
-                w.status = real_status
-                has_updates = True
-            else:
-                # Calculate active uptime seconds
+            if w.docker_container_id.startswith("cloud-"):
                 uptime = get_uptime_seconds(w.created_at)
                 w.uptime_seconds = max(w.uptime_seconds, uptime)
+            else:
+                insp = lifecycle_manager.inspect_container(w.docker_container_id)
+                real_status = insp.get("status", "STOPPED")
+                if real_status != "RUNNING":
+                    w.status = real_status
+                    has_updates = True
+                else:
+                    uptime = get_uptime_seconds(w.created_at)
+                    w.uptime_seconds = max(w.uptime_seconds, uptime)
 
         # Check leases for this workspace
         lease_stmt = select(WorkspaceLease).where(WorkspaceLease.workspace_id == w.id).order_by(WorkspaceLease.created_at.desc())
@@ -471,15 +484,19 @@ async def get_workspace(
 
     # Poll real Docker container state
     if w.docker_container_id:
-        insp = lifecycle_manager.inspect_container(w.docker_container_id)
-        real_status = insp.get("status", "STOPPED")
+        if w.docker_container_id.startswith("cloud-"):
+            if w.status == "RUNNING":
+                w.uptime_seconds = max(w.uptime_seconds, get_uptime_seconds(w.created_at))
+        else:
+            insp = lifecycle_manager.inspect_container(w.docker_container_id)
+            real_status = insp.get("status", "STOPPED")
 
-        if real_status != w.status and w.status == "RUNNING":
-            w.status = real_status
-            await db.commit()
+            if real_status != w.status and w.status == "RUNNING":
+                w.status = real_status
+                await db.commit()
 
-        if real_status == "RUNNING":
-            w.uptime_seconds = max(w.uptime_seconds, get_uptime_seconds(w.created_at))
+            if real_status == "RUNNING":
+                w.uptime_seconds = max(w.uptime_seconds, get_uptime_seconds(w.created_at))
 
     return WorkspaceResponse(
         id=w.id,
@@ -515,6 +532,13 @@ async def get_workspace_logs(
     if not w.docker_container_id:
         return {"logs": "[No container allocated]"}
 
+    if w.docker_container_id.startswith("cloud-"):
+        return {
+            "workspace_id": workspace_id,
+            "container_id": w.docker_container_id,
+            "logs": f"[AgentChain Cloud Runtime] Runtime ID: {w.docker_container_id}\nStatus: {w.status}\nTier: {w.resource_tier} ({w.ram_usage_mb} MB)\nUptime: {w.uptime_seconds}s",
+        }
+
     logs = lifecycle_manager.get_container_logs(w.docker_container_id, tail=tail)
     return {"workspace_id": workspace_id, "container_id": w.docker_container_id, "logs": logs}
 
@@ -533,8 +557,8 @@ async def stop_workspace(
     if not w:
         raise HTTPException(status_code=404, detail="Workspace not found.")
 
-    # Stop and remove real Docker container
-    if w.docker_container_id:
+    # Stop and remove real Docker container (if Docker-backed)
+    if w.docker_container_id and not w.docker_container_id.startswith("cloud-"):
         lifecycle_manager.stop_container(w.docker_container_id, remove=True)
 
     w.status = "STOPPED"

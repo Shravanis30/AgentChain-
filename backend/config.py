@@ -90,6 +90,7 @@ class Settings(BaseSettings):
 
     ORCHESTRATION_WORKER_ENABLED: bool = True
     ORCHESTRATION_POLL_SECONDS: float = Field(default=1.0, gt=0)
+    WORKSPACE_CLOUD_FALLBACK: bool = os.getenv("WORKSPACE_CLOUD_FALLBACK", "false").lower() == "true"
 
     # Blockchain & Smart Contracts
     POLYGON_RPC_URL: str = os.getenv("POLYGON_RPC_URL", "https://polygon-amoy-bor-rpc.publicnode.com")

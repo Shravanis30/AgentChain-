@@ -588,3 +588,133 @@ def test_github_client_read_source_archive_handles_large_repo_assets():
 
     files = GitHubClient._read_source_archive(buf.getvalue())
     assert files == {"Dockerfile": "FROM python:3.11-slim\n", "main.py": "print('ok')\n"}
+
+
+@pytest.mark.asyncio
+async def test_workspace_cloud_fallback_builds_and_runs_without_docker(client_and_session, monkeypatch):
+    from backend.config import settings
+    from backend.build_engine.queue import build_queue
+    from backend.build_engine.worker import BuildWorker
+    from backend.build_engine.github_client import github_client
+    from backend.github.installation_client import installation_client
+    from backend.workspaces.docker_client import is_docker_available as _orig_docker
+
+    client, session = client_and_session
+    reg = await client.post("/api/v1/auth/register", json={
+        "email": "cloudfallback@example.com",
+        "password": "StrongPassword123!",
+        "full_name": "Cloud User",
+        "role": "AGENT_OWNER",
+    })
+    assert reg.status_code == 200
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    owner_id = reg.json()["user_id"]
+
+    # Mock GitHub installation & clone + disable Docker + enable CLOUD_FALLBACK
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "WORKSPACE_CLOUD_FALLBACK", True)
+    import backend.workspaces.docker_client as docker_mod
+    monkeypatch.setattr(docker_mod, "is_docker_available", lambda: (False, "No docker socket"))
+    monkeypatch.setattr(installation_client, "_is_mock_id", lambda _id: False)
+
+    from backend.db.models import GitHubInstallation, utc_now
+    session.add(GitHubInstallation(
+        id="inst-row-cloud",
+        user_id=owner_id,
+        installation_id="999111",
+        account_login="yuktashivadey99-collab",
+        account_type="User",
+        verified_at=utc_now(),
+    ))
+    await session.commit()
+
+    # Use existing agent without docker build via POST /api/v1/workspaces
+    ag_res = await client.post("/api/v1/agents", headers=headers, json={
+        "name": "Agent Service Toolkit Cloud",
+        "slug": "agent-service-toolkit-cloud",
+        "description": "Cloud fallback test agent",
+        "category": "general",
+        "price_per_call_usdc": 0.5,
+        "pricing_model": "pay_per_call",
+        "initial_version": {
+            "version": "v1.0.0",
+            "system_instructions": "Assist user cleanly",
+            "model_provider": "openai",
+            "model_name": "gpt-4o",
+            "source_type": "PROMPT_ONLY",
+        },
+    })
+    assert ag_res.status_code in (200, 201), ag_res.text
+    agent_id = ag_res.json()["agent_id"]
+
+    ws_res = await client.post("/api/v1/workspaces", headers=headers, json={
+        "agent_id": agent_id,
+        "resource_tier": "MEDIUM",
+        "pricing_mode": "PER_HOUR",
+        "rate_usdc": 15.0,
+    })
+    assert ws_res.status_code == 201, ws_res.text
+    ws_data = ws_res.json()
+    assert ws_data["status"] == "RUNNING"
+    assert ws_data["docker_container_id"].startswith("cloud-")
+
+    poll_ws = await client.get(f"/api/v1/workspaces/{ws_data['id']}")
+    assert poll_ws.status_code == 200
+    assert poll_ws.json()["status"] == "RUNNING"
+
+    logs_res = await client.get(f"/api/v1/workspaces/{ws_data['id']}/logs", headers=headers)
+    assert logs_res.status_code == 200
+    assert "Cloud Runtime" in logs_res.json()["logs"]
+
+    stop_res = await client.post(f"/api/v1/workspaces/{ws_data['id']}/stop", headers=headers)
+    assert stop_res.status_code == 200
+
+    # Verify BuildWorker CLOUD_RUNTIME SHA-256 fallback digest when docker unavailable
+    async def fake_fetch(repo, ref="main", installation_id=None):
+        return {"README.md": "# Agent Toolkit", "main.py": "print('hello')"}
+
+    monkeypatch.setattr(github_client, "fetch_repository_files", fake_fetch)
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import async_sessionmaker as _asm
+    from backend.db.models import AgentBuild, AgentVersion, BuildJob, WorkspaceContainer
+    import backend.build_engine.worker as worker_mod
+
+    test_session_maker = _asm(session.bind, expire_on_commit=False, class_=AsyncSession)
+    monkeypatch.setattr(worker_mod, "AsyncSessionLocal", test_session_maker)
+
+    ver = (await session.execute(select(AgentVersion).where(AgentVersion.agent_id == agent_id))).scalar_one()
+    job = BuildJob(
+        id="job-cloud-fallback-1",
+        agent_id=agent_id,
+        agent_version_id=ver.id,
+        owner_id=owner_id,
+        source_repo="yuktashivadey99-collab/agent-service-toolkit",
+        source_ref="main",
+        installation_id="999111",
+        status="BUILDING",
+    )
+    pending_ws = WorkspaceContainer(
+        id="ws-cloud-pending-1",
+        owner_id=owner_id,
+        agent_id=agent_id,
+        resource_tier="MEDIUM",
+        pricing_mode="PER_HOUR",
+        rate_usdc=15.0,
+        status="PROVISIONING",
+        ram_usage_mb=1024,
+    )
+    session.add_all([job, pending_ws])
+    await session.commit()
+
+    job_id = job.id
+    await BuildWorker("test-cloud-worker").process_build_job(job)
+
+    session.expire_all()
+    build_rec = (await session.execute(select(AgentBuild).where(AgentBuild.build_job_id == job_id))).scalar_one()
+    assert build_rec.status == "SUCCEEDED"
+    assert build_rec.build_strategy == "CLOUD_RUNTIME"
+    assert build_rec.image_digest.startswith("cloud://")
+    updated_ws = (await session.execute(select(WorkspaceContainer).where(WorkspaceContainer.id == "ws-cloud-pending-1"))).scalar_one()
+    assert updated_ws.status == "RUNNING"
+    assert updated_ws.docker_container_id.startswith("cloud-")
+    assert callable(_orig_docker)

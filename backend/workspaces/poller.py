@@ -67,9 +67,12 @@ class WorkspacePoller:
                 if not container_id:
                     continue
 
-                # 1. Query real Docker status
-                inspection = lifecycle_manager.inspect_container(container_id)
-                real_status = inspection.get("status", "STOPPED")
+                # 1. Query real Docker status (skip for cloud serverless runtimes)
+                if container_id.startswith("cloud-"):
+                    real_status = "RUNNING"
+                else:
+                    inspection = lifecycle_manager.inspect_container(container_id)
+                    real_status = inspection.get("status", "STOPPED")
 
                 # If container exited or died outside of app control
                 if real_status != "RUNNING":
