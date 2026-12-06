@@ -29,6 +29,12 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development")
     DEBUG: bool = os.getenv("DEBUG", "false").lower() == "true"
 
+    # Optional Startup Admin Bootstrap (safe no-op when unset)
+    BOOTSTRAP_ADMIN_EMAIL: str = os.getenv("BOOTSTRAP_ADMIN_EMAIL", "")
+    BOOTSTRAP_ADMIN_PASSWORD: str = os.getenv("BOOTSTRAP_ADMIN_PASSWORD", "")
+    BOOTSTRAP_ADMIN_NAME: str = os.getenv("BOOTSTRAP_ADMIN_NAME", "Platform Governance Admin")
+    BOOTSTRAP_ADMIN_RESET: bool = os.getenv("BOOTSTRAP_ADMIN_RESET", "false").lower() == "true"
+
     # Security & JWT Authentication
     SECRET_KEY: str = os.getenv("SECRET_KEY", "agentchain-enterprise-super-secret-key-32bytes!")
     ALGORITHM: str = "HS256"

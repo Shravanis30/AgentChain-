@@ -16,7 +16,7 @@ from backend.auth_service.auth import auth_service
 from backend.auth_service.wallet import wallet_service
 from backend.auth_service.redis_client import redis_service
 from backend.auth_service.rbac import assert_task_ownership, assert_agent_ownership
-from backend.cli.bootstrap_admin import run_bootstrap
+from backend.cli.bootstrap_admin import run_bootstrap, ensure_admin_from_env
 
 TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
 
@@ -295,3 +295,39 @@ async def test_admin_one_time_bootstrap(session: AsyncSession):
     admin_user = res.scalar_one()
     assert admin_user is not None
     assert admin_user.user_roles[0].role.name == "SUPER_ADMIN"
+
+
+@pytest.mark.asyncio
+async def test_admin_env_bootstrap_idempotent(session: AsyncSession):
+    created = await ensure_admin_from_env(
+        session=session,
+        email="admin@agentchain.ai",
+        password="AgentChainAdmin#2026",
+        full_name="Platform Governance Admin",
+        reset=False,
+    )
+    assert created is True
+
+    # Calling again with reset=False returns False cleanly instead of exiting
+    skipped = await ensure_admin_from_env(
+        session=session,
+        email="admin@agentchain.ai",
+        password="DifferentPassword999!",
+        full_name="Platform Governance Admin",
+        reset=False,
+    )
+    assert skipped is False
+
+    # Calling with reset=True updates the stored password hash
+    updated = await ensure_admin_from_env(
+        session=session,
+        email="admin@agentchain.ai",
+        password="NewAdminPassword#2026",
+        full_name="Platform Governance Admin",
+        reset=True,
+    )
+    assert updated is True
+
+    stmt = select(User).where(User.email == "admin@agentchain.ai")
+    admin_user = (await session.execute(stmt)).scalar_one()
+    assert auth_service.verify_password("NewAdminPassword#2026", admin_user.password_hash)

@@ -13,6 +13,7 @@ from backend.blockchain.indexer import indexer_service
 from backend.auth_service.redis_client import redis_service
 from backend.db.session import init_db, async_session_factory
 from backend.db.bootstrap import bootstrap_roles_and_permissions
+from backend.cli.bootstrap_admin import ensure_admin_from_env
 from backend.routers import auth, agents, marketplace, tasks, financial, admin, websockets
 
 # Prometheus Metrics
@@ -34,6 +35,14 @@ async def lifespan(app: FastAPI):
     await init_db()
     async with async_session_factory() as session:
         await bootstrap_roles_and_permissions(session)
+        if settings.BOOTSTRAP_ADMIN_EMAIL and settings.BOOTSTRAP_ADMIN_PASSWORD:
+            await ensure_admin_from_env(
+                session=session,
+                email=settings.BOOTSTRAP_ADMIN_EMAIL,
+                password=settings.BOOTSTRAP_ADMIN_PASSWORD,
+                full_name=settings.BOOTSTRAP_ADMIN_NAME,
+                reset=settings.BOOTSTRAP_ADMIN_RESET,
+            )
     await workspace_poller.start()
     await build_worker.start()
     if settings.ORCHESTRATION_WORKER_ENABLED and settings.ENVIRONMENT != "testing":
