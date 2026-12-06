@@ -9,7 +9,7 @@ import {
   useSwitchChain,
 } from 'wagmi';
 import { useConnectModal } from '@rainbow-me/rainbowkit';
-import { settlementChain } from '@/lib/wagmi-config';
+import { amoyGasOverrides, settlementChain } from '@/lib/wagmi-config';
 import { motion } from 'framer-motion';
 import {
   Zap,
@@ -248,6 +248,7 @@ export function OnChainPublishButton({
         functionName: 'registerAgent',
         args: [formattedBytes32Id, versionHash, developerAddr],
         chainId: settlementChain.id,
+        ...amoyGasOverrides(settlementChain.id),
       });
       setActiveTxHash(hash);
       setPublishStep('confirming_on_chain');

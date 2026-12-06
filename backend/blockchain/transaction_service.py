@@ -37,8 +37,10 @@ class BlockchainTransactionService:
         latest_block = await w3.eth.get_block("latest")
         base_fee = latest_block.get("baseFeePerGas", w3.to_wei(30, "gwei"))
 
-        max_priority_fee = w3.to_wei(2, "gwei")
-        max_fee = (base_fee * 2) + max_priority_fee
+        # Polygon Amoy (80002) and PoS (137) enforce a 25 Gwei minimum priority fee tip.
+        min_priority_gwei = 30 if self.chain_id in {137, 80002} else 2
+        max_priority_fee = w3.to_wei(min_priority_gwei, "gwei")
+        max_fee = max((base_fee * 2) + max_priority_fee, w3.to_wei(min_priority_gwei * 2, "gwei"))
 
         tx_dict["maxFeePerGas"] = max_fee
         tx_dict["maxPriorityFeePerGas"] = max_priority_fee

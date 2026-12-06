@@ -22,6 +22,7 @@ import {
 import { useAccount, useWriteContract } from 'wagmi';
 import { api, EscrowHistoryEntry, FinancialSummary } from '@/lib/api-client';
 import { AGENT_MARKETPLACE_ABI, AGENT_MARKETPLACE_ADDRESS } from '@/lib/contracts/agentMarketplace';
+import { amoyGasOverrides, settlementChain } from '@/lib/wagmi-config';
 import { useAuth } from '@/hooks/useAuth';
 
 function getStatusBadgeClass(status: string): string {
@@ -126,6 +127,7 @@ export function EarningsCard({ billingOnly = false }: { billingOnly?: boolean })
             abi: AGENT_MARKETPLACE_ABI,
             functionName: 'raiseDispute',
             args: [entry.escrow_identifier as `0x${string}`, disputeReason.trim()],
+            ...amoyGasOverrides(entry.chain_id || settlementChain.id),
           });
         } catch {
           // Proceed with backend dispute sync even if wallet signature is declined or unavailable

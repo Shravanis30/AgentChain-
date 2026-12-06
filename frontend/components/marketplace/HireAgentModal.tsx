@@ -28,7 +28,7 @@ import { MarketplaceAgentDetail } from '@/lib/api/marketplace';
 import { useINR, formatINR, formatUSDC } from '@/lib/currency';
 import { CurrencyDisclaimer } from '@/components/common/CurrencyDisclaimer';
 import { useAuth } from '@/hooks/useAuth';
-import { addLocalSettlementNetwork, settlementChain } from '@/lib/wagmi-config';
+import { addLocalSettlementNetwork, amoyGasOverrides, settlementChain } from '@/lib/wagmi-config';
 import {
   AGENT_MARKETPLACE_ADDRESS,
   AGENT_MARKETPLACE_ABI,
@@ -176,6 +176,7 @@ export function HireAgentModal({ agent, isOpen, onClose, onSubscribed }: HireAge
         functionName: 'approve',
         args: [intent.contract_address, usdcToAtomicUnits(intent.amount_usdc)],
         chainId: intent.chain_id,
+        ...amoyGasOverrides(intent.chain_id),
       });
       const receipt = await publicClient.waitForTransactionReceipt({ hash });
       if (receipt.status !== 'success') throw new Error('USDC approval reverted.');
@@ -200,6 +201,7 @@ export function HireAgentModal({ agent, isOpen, onClose, onSubscribed }: HireAge
         functionName: 'lockTaskEscrow',
         args: [prepared.identifier, prepared.developer_wallet, atomicUSDC, BigInt(86400)],
         chainId: prepared.chain_id,
+        ...amoyGasOverrides(prepared.chain_id),
       });
       setLockTxHash(hash);
       const receipt = await publicClient.waitForTransactionReceipt({ hash });

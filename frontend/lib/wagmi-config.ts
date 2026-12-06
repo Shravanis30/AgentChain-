@@ -2,7 +2,21 @@ import { getDefaultConfig } from '@rainbow-me/rainbowkit';
 import { injectedWallet } from '@rainbow-me/rainbowkit/wallets';
 import { polygonAmoy, polygon, mainnet, sepolia, foundry } from 'wagmi/chains';
 import { http, fallback } from 'wagmi';
-import type { EIP1193Provider } from 'viem';
+import { parseGwei, type EIP1193Provider } from 'viem';
+
+/**
+ * Polygon Amoy (80002) rejects EIP-1559 priority fees below 25 Gwei.
+ * Enforce a 30 Gwei floor whenever writing transactions on Polygon Amoy.
+ */
+export function amoyGasOverrides(chainId?: number): { maxPriorityFeePerGas?: bigint; maxFeePerGas?: bigint } {
+  if (chainId === 80002) {
+    return {
+      maxPriorityFeePerGas: parseGwei('30'),
+      maxFeePerGas: parseGwei('60'),
+    };
+  }
+  return {};
+}
 
 const projectId = process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID;
 const localRpcUrl = process.env.NEXT_PUBLIC_LOCAL_RPC_URL;
