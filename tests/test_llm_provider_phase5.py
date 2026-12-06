@@ -107,3 +107,34 @@ async def test_generate_with_fallback_switches_to_groq_when_openai_exhausted(mon
     )
     assert res["output_text"] == "Recovered via Groq"
     assert res["model_provider"] == "groq"
+
+
+@pytest.mark.asyncio
+async def test_generate_with_fallback_reports_fallback_errors_when_all_fail(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-live-exhausted")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk-bad-key")
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    def handler(request: httpx.Request):
+        if "api.openai.com" in str(request.url):
+            return httpx.Response(429, json={"error": {"code": "insufficient_quota"}})
+        if "api.groq.com" in str(request.url):
+            return httpx.Response(401, json={"error": {"message": "Invalid API Key"}})
+        return httpx.Response(500)
+
+    orig_client_cls = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: orig_client_cls(transport=httpx.MockTransport(handler)),
+    )
+
+    with pytest.raises(PermanentProviderError, match="Backup providers also failed: groq/llama-3.3-70b-versatile"):
+        await llm_provider_factory.generate_with_fallback(
+            provider_name="openai",
+            model_name="gpt-4o",
+            system_instructions="Sys",
+            user_prompt="Prompt",
+        )

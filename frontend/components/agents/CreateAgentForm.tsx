@@ -550,8 +550,8 @@ export function CreateAgentForm({ onCreated }: CreateAgentFormProps) {
                     setModelProvider(provider);
                     const defaults: Record<string, string> = {
                       groq: 'llama-3.3-70b-versatile',
-                      google: 'gemini-2.0-flash',
-                      openrouter: 'meta-llama/llama-3.3-70b-instruct:free',
+                      google: 'gemini-2.5-flash',
+                      openrouter: 'openrouter/free',
                       anthropic: 'claude-3-5-haiku-20241022',
                       local: demoModel || 'qwen2.5:1.5b',
                       openai: 'gpt-4o-mini',

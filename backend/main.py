@@ -122,11 +122,14 @@ app.include_router(exchange_rate.router)
 # Health & Metrics Endpoints
 @app.get("/health", tags=["System"])
 def health_check():
+    from backend.agent_engine.llm_providers import llm_provider_factory
+    configured = list(dict.fromkeys(p for p, _ in llm_provider_factory.configured_fallbacks()))
     return {
         "status": "healthy",
         "service": "AgentChain Enterprise Gateway",
         "version": settings.VERSION,
-        "environment": settings.ENVIRONMENT
+        "environment": settings.ENVIRONMENT,
+        "configured_llm_providers": configured,
     }
 
 @app.get("/metrics", tags=["System"], include_in_schema=False)

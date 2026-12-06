@@ -628,7 +628,17 @@ export function HireAgentModal({ agent, isOpen, onClose, onSubscribed }: HireAge
                 </p>
               </div>
               <button
-                onClick={() => setTaskStatus('idle')}
+                onClick={() => {
+                  setActiveTaskId(null);
+                  setPrepared(null);
+                  submissionKey.current = undefined;
+                  setTaskDetails(null);
+                  setErrorMsg(null);
+                  setEscrowStep('idle');
+                  setApproveTxHash(null);
+                  setLockTxHash(null);
+                  setTaskStatus('idle');
+                }}
                 className="px-6 py-2 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-xs"
               >
                 Try Again

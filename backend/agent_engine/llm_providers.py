@@ -41,8 +41,26 @@ class LLMProvider(ABC):
         pass
 
 
+def _clean_key(key: Optional[str]) -> str:
+    return (key or "").strip().strip('"').strip("'")
+
+
 def _is_usable_key(key: str) -> bool:
-    return bool(key) and not key.startswith(("sk-placeholder", "sk-test", "sk-mock", "test", "placeholder", "mock"))
+    cleaned = _clean_key(key)
+    return bool(cleaned) and not cleaned.startswith(("sk-placeholder", "sk-test", "sk-mock", "test", "placeholder", "mock"))
+
+
+def _short_http_error(resp) -> str:
+    try:
+        payload = resp.json()
+        err = payload.get("error") if isinstance(payload, dict) else None
+        if isinstance(err, dict) and err.get("message"):
+            return str(err["message"])[:140]
+        if isinstance(payload, dict) and payload.get("message"):
+            return str(payload["message"])[:140]
+    except Exception:
+        pass
+    return (getattr(resp, "text", "") or "")[:140].strip()
 
 
 class OpenAICompatibleProvider(LLMProvider):
@@ -54,9 +72,9 @@ class OpenAICompatibleProvider(LLMProvider):
     allow_custom_billing_msg: bool = False
 
     def __init__(self, api_key: str, base_url: Optional[str] = None):
-        self.api_key = api_key
+        self.api_key = _clean_key(api_key)
         if base_url:
-            self.base_url = base_url.rstrip("/")
+            self.base_url = base_url.strip().rstrip("/")
 
     async def generate_response(
         self,
@@ -74,9 +92,13 @@ class OpenAICompatibleProvider(LLMProvider):
         try:
             import httpx
             async with httpx.AsyncClient(timeout=60.0) as client:
+                headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
+                if self.provider_id == "openrouter":
+                    headers["HTTP-Referer"] = settings.FRONTEND_URL or "https://agent-chain-xi.vercel.app"
+                    headers["X-Title"] = "AgentChain"
                 resp = await client.post(
                     endpoint,
-                    headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
+                    headers=headers,
                     json={
                         "model": model_name,
                         "messages": [
@@ -88,6 +110,7 @@ class OpenAICompatibleProvider(LLMProvider):
                     }
                 )
                 if resp.status_code != 200:
+                    detail = _short_http_error(resp)
                     if resp.status_code == 429:
                         try:
                             error = resp.json().get("error", {})
@@ -100,8 +123,8 @@ class OpenAICompatibleProvider(LLMProvider):
                             raise PermanentProviderError(
                                 "OpenAI API credits are exhausted or spending is capped. Check API billing before retrying."
                             )
-                        raise LLMProviderError(f"{self.provider_id} rate limit or quota reached (429)")
-                    raise LLMProviderError(f"{self.provider_id} API Error ({resp.status_code})")
+                        raise LLMProviderError(f"{self.provider_id} rate limit or quota reached (429){': ' + detail if detail else ''}")
+                    raise LLMProviderError(f"{self.provider_id} API Error ({resp.status_code}){': ' + detail if detail else ''}")
 
                 data = resp.json()
                 content = data["choices"][0]["message"]["content"]
@@ -171,7 +194,7 @@ class AnthropicProvider(LLMProvider):
     """Production Anthropic LLM Provider."""
 
     def __init__(self):
-        self.api_key = os.getenv("ANTHROPIC_API_KEY", settings.ANTHROPIC_API_KEY)
+        self.api_key = _clean_key(os.getenv("ANTHROPIC_API_KEY", settings.ANTHROPIC_API_KEY))
 
     async def generate_response(
         self,
@@ -204,7 +227,8 @@ class AnthropicProvider(LLMProvider):
                     }
                 )
                 if resp.status_code != 200:
-                    raise LLMProviderError(f"Anthropic API Error ({resp.status_code})")
+                    detail = _short_http_error(resp)
+                    raise LLMProviderError(f"Anthropic API Error ({resp.status_code}){': ' + detail if detail else ''}")
 
                 data = resp.json()
                 content = data["content"][0]["text"]
@@ -289,7 +313,7 @@ class GoogleProvider(LLMProvider):
     """Production Google Gemini LLM Provider."""
 
     def __init__(self):
-        self.api_key = os.getenv("GOOGLE_API_KEY", settings.GOOGLE_API_KEY)
+        self.api_key = _clean_key(os.getenv("GOOGLE_API_KEY", settings.GOOGLE_API_KEY))
 
     async def generate_response(
         self, system_instructions: str, user_prompt: str, model_name: str,
@@ -311,7 +335,8 @@ class GoogleProvider(LLMProvider):
                     },
                 )
                 if resp.status_code != 200:
-                    raise LLMProviderError(f"Google Gemini API Error ({resp.status_code})")
+                    detail = _short_http_error(resp)
+                    raise LLMProviderError(f"Google Gemini API Error ({resp.status_code}){': ' + detail if detail else ''}")
                 data = resp.json()
                 text = data["candidates"][0]["content"]["parts"][0]["text"]
                 usage = data.get("usageMetadata", {})
@@ -380,20 +405,37 @@ class LLMProviderFactory:
 
     @staticmethod
     def configured_fallbacks(exclude_provider: Optional[str] = None) -> list[tuple[str, str]]:
-        """Ordered list of configured backup (provider, default_model) pairs for quota/error failover."""
-        candidates = [
-            ("groq", os.getenv("GROQ_MODEL", settings.GROQ_MODEL), os.getenv("GROQ_API_KEY", settings.GROQ_API_KEY)),
-            ("google", os.getenv("GOOGLE_MODEL", settings.GOOGLE_MODEL), os.getenv("GOOGLE_API_KEY", settings.GOOGLE_API_KEY)),
-            ("openrouter", os.getenv("OPENROUTER_MODEL", settings.OPENROUTER_MODEL), os.getenv("OPENROUTER_API_KEY", settings.OPENROUTER_API_KEY)),
-            ("openai", os.getenv("OPENAI_MODEL", settings.OPENAI_MODEL) or "gpt-4o-mini", os.getenv("OPENAI_API_KEY", settings.OPENAI_API_KEY)),
-            ("anthropic", "claude-3-5-haiku-20241022", os.getenv("ANTHROPIC_API_KEY", settings.ANTHROPIC_API_KEY)),
+        """Ordered list of configured backup (provider, model) pairs for quota/error failover."""
+        groq_key = _clean_key(os.getenv("GROQ_API_KEY", settings.GROQ_API_KEY))
+        google_key = _clean_key(os.getenv("GOOGLE_API_KEY", settings.GOOGLE_API_KEY))
+        openrouter_key = _clean_key(os.getenv("OPENROUTER_API_KEY", settings.OPENROUTER_API_KEY))
+        openai_key = _clean_key(os.getenv("OPENAI_API_KEY", settings.OPENAI_API_KEY))
+        anthropic_key = _clean_key(os.getenv("ANTHROPIC_API_KEY", settings.ANTHROPIC_API_KEY))
+
+        groq_primary = (os.getenv("GROQ_MODEL", settings.GROQ_MODEL) or "llama-3.3-70b-versatile").strip()
+        google_primary = (os.getenv("GOOGLE_MODEL", settings.GOOGLE_MODEL) or "gemini-2.5-flash").strip()
+        openrouter_primary = (os.getenv("OPENROUTER_MODEL", settings.OPENROUTER_MODEL) or "openrouter/free").strip()
+
+        raw_candidates = [
+            ("groq", groq_primary, groq_key),
+            ("groq", "llama-3.1-8b-instant", groq_key),
+            ("google", google_primary, google_key),
+            ("google", "gemini-2.0-flash", google_key),
+            ("openrouter", openrouter_primary, openrouter_key),
+            ("openrouter", "meta-llama/llama-3.3-70b-instruct:free", openrouter_key),
+            ("openai", os.getenv("OPENAI_MODEL", settings.OPENAI_MODEL) or "gpt-4o-mini", openai_key),
+            ("anthropic", "claude-haiku-4-5", anthropic_key),
+            ("anthropic", "claude-3-5-haiku-20241022", anthropic_key),
         ]
-        result = [
-            (name, model)
-            for name, model, key in candidates
-            if name != (exclude_provider or "").lower() and _is_usable_key(key)
-        ]
-        if (exclude_provider or "").lower() != "local" and settings.OLLAMA_BASE_URL:
+        excluded = (exclude_provider or "").lower()
+        seen: set[tuple[str, str]] = set()
+        result: list[tuple[str, str]] = []
+        for name, model, key in raw_candidates:
+            if name == excluded or not _is_usable_key(key) or (name, model) in seen:
+                continue
+            seen.add((name, model))
+            result.append((name, model))
+        if excluded != "local" and settings.OLLAMA_BASE_URL:
             result.append(("local", settings.OLLAMA_MODEL))
         return result
 
@@ -432,6 +474,7 @@ class LLMProviderFactory:
             fallbacks = self.configured_fallbacks(exclude_provider=provider_name)
             if not fallbacks:
                 raise primary_err
+            fallback_errors: list[str] = []
             for fb_provider, fb_model in fallbacks:
                 logger.warning(
                     "[LLM FALLBACK] %s/%s failed (%s); failing over to %s/%s",
@@ -448,6 +491,10 @@ class LLMProviderFactory:
                     )
                 except LLMProviderError as fb_err:
                     logger.warning("[LLM FALLBACK] %s/%s also failed: %s", fb_provider, fb_model, fb_err)
-            raise primary_err
+                    fallback_errors.append(f"{fb_provider}/{fb_model}: {fb_err}")
+            err_cls = type(primary_err)
+            raise err_cls(
+                f"{primary_err} Backup providers also failed: {'; '.join(fallback_errors)}"
+            ) from primary_err
 
 llm_provider_factory = LLMProviderFactory()
