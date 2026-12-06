@@ -102,9 +102,11 @@ async def get_github_install_url(
     verifier = secrets.token_urlsafe(32)
     challenge = github_app_auth.challenge(verifier)
     state = github_app_auth.generate_state_token(current_user.id, redirect_path, challenge)
+    is_https = _callback_url().startswith("https://")
     response.set_cookie(
-        _FLOW_COOKIE, verifier, max_age=FLOW_TTL, httponly=True, samesite="lax",
-        secure=_callback_url().startswith("https://"), path="/api/v1/github/callback",
+        _FLOW_COOKIE, verifier, max_age=FLOW_TTL, httponly=True,
+        samesite="none" if is_https else "lax",
+        secure=is_https, path="/api/v1/github/callback",
     )
     response.headers["Cache-Control"] = "no-store"
     params = urlencode({"client_id": settings.GITHUB_APP_CLIENT_ID, "redirect_uri": _callback_url(),
@@ -203,7 +205,11 @@ async def github_app_callback(
     def redirect(path, params):
         separator = "&" if "?" in path else "?"
         response = RedirectResponse(origin + path + separator + urlencode(params))
-        response.delete_cookie(_FLOW_COOKIE, path="/api/v1/github/callback")
+        is_https = _callback_url().startswith("https://")
+        response.delete_cookie(
+            _FLOW_COOKIE, path="/api/v1/github/callback",
+            secure=is_https, samesite="none" if is_https else "lax",
+        )
         return response
 
     if not (claims and verifier and code and settings.is_github_app_configured
