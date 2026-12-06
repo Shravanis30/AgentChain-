@@ -204,6 +204,9 @@ export function HireAgentModal({ agent, isOpen, onClose, onSubscribed }: HireAge
       setLockTxHash(hash);
       const receipt = await publicClient.waitForTransactionReceipt({ hash });
       if (receipt.status !== 'success') throw new Error('Escrow funding reverted.');
+      if (activeTaskId) {
+        await api.confirmTaskEscrow(activeTaskId, hash).catch(() => null);
+      }
       setEscrowStep('locked');
       setTaskStatus('QUEUED');
       onSubscribed?.();

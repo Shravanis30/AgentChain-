@@ -524,6 +524,12 @@ export const api = {
     });
   },
 
+  confirmTaskEscrow: async (taskId: string, txHash: string) =>
+    apiFetch<{ status: string; funded: boolean; escrow: TaskEscrow }>(
+      `/api/v1/tasks/${encodeURIComponent(taskId)}/confirm-escrow`,
+      { method: 'POST', body: JSON.stringify({ tx_hash: txHash }) }
+    ),
+
   topupWallet: async (amount_usdc: number = 25.0) =>
     apiFetch<{ status: string; spending_balance_usdc: number; credited_usdc: number }>(
       '/api/v1/financial/topup',

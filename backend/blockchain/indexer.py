@@ -16,12 +16,36 @@ from backend.financial.ledger import ledger_service
 
 logger = logging.getLogger("agentchain.blockchain.indexer")
 
+ESCROW_VIEW_ABI = [
+    {
+        "inputs": [{"name": "", "type": "bytes32"}],
+        "name": "escrows",
+        "outputs": [
+            {"name": "taskId", "type": "bytes32"},
+            {"name": "client", "type": "address"},
+            {"name": "developer", "type": "address"},
+            {"name": "amountUSDC", "type": "uint256"},
+            {"name": "proofHash", "type": "bytes32"},
+            {"name": "createdAt", "type": "uint256"},
+            {"name": "deadline", "type": "uint256"},
+            {"name": "status", "type": "uint8"},
+        ],
+        "stateMutability": "view",
+        "type": "function",
+    }
+]
+
 # Event Signature Hashes (keccak256 of Solidity event signatures)
 ESCROW_LOCKED_TOPIC = "0x" + keccak(text="EscrowLocked(bytes32,address,address,uint256,uint256)").hex()
 ESCROW_SETTLED_TOPIC = "0x" + keccak(text="EscrowSettled(bytes32,address,bytes32,uint256,uint256,uint256)").hex()
 ESCROW_REFUNDED_TOPIC = "0x" + keccak(text="EscrowRefunded(bytes32,address,uint256,string)").hex()
 DISPUTE_RAISED_TOPIC = "0x" + keccak(text="DisputeRaised(bytes32,address,string)").hex()
 DISPUTE_RESOLVED_TOPIC = "0x" + keccak(text="DisputeResolved(bytes32,uint8,uint256)").hex()
+
+def _expected_atomic_usdc(escrow: Escrow) -> int:
+    """Converts persisted USDC amount into exact 6-decimal atomic micro-units without float drift."""
+    return int((Decimal(str(escrow.amount_usdc)) * Decimal(1_000_000)).quantize(Decimal("1")))
+
 
 class BlockchainIndexerService:
     """Production Blockchain Event Indexer with Reorg Safety & Two-Phase Settlement Consistency."""
@@ -82,7 +106,7 @@ class BlockchainIndexerService:
                     data = Web3.to_hex(log["data"]) if isinstance(log["data"], bytes) else log["data"]
                     if (client[-40:].lower() != escrow.client_wallet[2:].lower()
                             or developer[-40:].lower() != escrow.developer_wallet[2:].lower()
-                            or int(data[2:66], 16) != Decimal(escrow.amount_usdc) * 1_000_000
+                            or int(data[2:66], 16) != _expected_atomic_usdc(escrow)
                             or escrow.chain_id != self.chain_id
                             or escrow.contract_address.lower() != self.contract_address):
                         logger.warning("Escrow funding event does not match the prepared intent: %s", hex_tx_hash)
@@ -178,8 +202,86 @@ class BlockchainIndexerService:
                         escrow.refunded_at = utc_now()
                         await session.commit()
 
-    async def scan_blocks(self) -> None:
-        """Scans block ranges with confirmation depth and reorg detection."""
+    async def reconcile_created_escrow(
+        self,
+        session: AsyncSession,
+        escrow: Escrow,
+        tx_hash: Optional[str] = None,
+    ) -> bool:
+        """
+        Directly verifies a CREATED escrow against on-chain receipt logs or contract state
+        so execution starts immediately without waiting for slow historical block catch-up.
+        """
+        if escrow.status != "CREATED":
+            return escrow.status in {"FUNDED", "SETTLEMENT_PENDING", "SETTLED"}
+
+        contract_addr = (escrow.contract_address or self.contract_address).lower()
+        if escrow.chain_id != self.chain_id or contract_addr != self.contract_address or not escrow.escrow_identifier:
+            return False
+
+        w3 = provider_service.get_w3()
+        if await w3.eth.chain_id != self.chain_id:
+            return False
+
+        # Fast path 1: verify explicit transaction receipt submitted by the client wallet
+        if tx_hash:
+            try:
+                receipt = await w3.eth.get_transaction_receipt(tx_hash)
+            except Exception as exc:
+                logger.debug("Receipt lookup pending for %s: %s", tx_hash, exc)
+                receipt = None
+            if receipt and int(receipt.get("status", 0)) == 1:
+                for log in receipt.get("logs", []):
+                    log_addr = str(log.get("address", "")).lower()
+                    if log_addr == contract_addr:
+                        await self.process_event_log(session, log)
+                        if escrow.status == "FUNDED":
+                            return True
+
+        # Fast path 2: read canonical contract escrows(bytes32) mapping directly
+        contract = w3.eth.contract(
+            address=Web3.to_checksum_address(contract_addr),
+            abi=ESCROW_VIEW_ABI,
+        )
+        onchain = await contract.functions.escrows(escrow.escrow_identifier).call()
+        _, onchain_client, onchain_dev, onchain_amount, _, _, _, onchain_status = onchain
+        expected_amount = _expected_atomic_usdc(escrow)
+        if (
+            int(onchain_status) not in {1, 2}  # 1=LOCKED, 2=SETTLED
+            or onchain_client.lower() != escrow.client_wallet.lower()
+            or onchain_dev.lower() != escrow.developer_wallet.lower()
+            or int(onchain_amount) != expected_amount
+        ):
+            return False
+
+        # Try to resolve exact EscrowLocked tx hash & block from recent blocks
+        try:
+            latest_block = await w3.eth.block_number
+            from_block = max(0, latest_block - 5000)
+            logs = await w3.eth.get_logs({
+                "fromBlock": from_block,
+                "toBlock": latest_block,
+                "address": Web3.to_checksum_address(contract_addr),
+                "topics": [ESCROW_LOCKED_TOPIC, escrow.escrow_identifier],
+            })
+            for log in logs:
+                await self.process_event_log(session, log)
+                if escrow.status == "FUNDED":
+                    return True
+        except Exception as exc:
+            logger.debug("Recent log lookup fallback for %s: %s", escrow.id, exc)
+
+        escrow.status = "FUNDED"
+        if tx_hash and not escrow.deposit_tx_hash:
+            escrow.deposit_tx_hash = tx_hash
+        elif not escrow.deposit_tx_hash:
+            escrow.deposit_tx_hash = f"verified:{escrow.escrow_identifier}"
+        escrow.funded_at = utc_now()
+        await session.commit()
+        return True
+
+    async def _scan_batch(self) -> bool:
+        """Scans one batch of blocks; returns True if caught up to safe confirmation depth."""
         w3 = provider_service.get_w3()
         if await w3.eth.chain_id != self.chain_id:
             raise RuntimeError("RPC chain does not match the configured indexer chain.")
@@ -191,9 +293,10 @@ class BlockchainIndexerService:
             safe_block = max(0, latest_block - self.confirmation_depth)
 
             if start_block > safe_block:
-                return # Caught up to safe confirmation depth
+                return True # Caught up to safe confirmation depth
 
-            end_block = min(safe_block, start_block + 100) # Batch size 100 blocks
+            batch_size = 1000 if (safe_block - start_block) > 200 else 100
+            end_block = min(safe_block, start_block + batch_size)
             logger.info(f"[INDEXER] Scanning blocks {start_block} to {end_block} (Safe block: {safe_block})")
 
             # Check Reorg
@@ -204,7 +307,7 @@ class BlockchainIndexerService:
                     logger.warning(f"[INDEXER REORG DETECTED] Block {start_block - 1} hash mismatch! Rolling back...")
                     state.last_processed_block = max(0, start_block - self.reorg_limit)
                     await session.commit()
-                    return
+                    return False
 
             logs = await w3.eth.get_logs({
                 "fromBlock": start_block,
@@ -224,6 +327,11 @@ class BlockchainIndexerService:
             # Evict old cache
             min_keep = max(0, end_block - self.reorg_limit)
             self._block_hash_cache = {b: h for b, h in self._block_hash_cache.items() if b >= min_keep}
+            return end_block >= safe_block
+
+    async def scan_blocks(self) -> None:
+        """Scans block ranges with confirmation depth and reorg detection."""
+        await self._scan_batch()
 
     async def run_loop(self) -> None:
         """Main indexer background polling loop with exponential backoff on RPC error."""
@@ -233,9 +341,9 @@ class BlockchainIndexerService:
         consecutive_errors = 0
         while self._running:
             try:
-                await self.scan_blocks()
+                caught_up = await self._scan_batch()
                 consecutive_errors = 0
-                await asyncio.sleep(settings.INDEXER_POLL_INTERVAL_SECONDS)
+                await asyncio.sleep(settings.INDEXER_POLL_INTERVAL_SECONDS if caught_up else 0.1)
             except Exception as e:
                 consecutive_errors += 1
                 backoff = min(60, (2 ** consecutive_errors))

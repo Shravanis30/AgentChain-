@@ -15,6 +15,7 @@ from backend.db.models import (
     Agent, AgentVersion, Escrow, Task, TaskStep, User, Wallet, Workflow, WorkflowNode, WorkflowEdge, AuditLog, utc_now
 )
 from backend.auth_service.rbac import get_current_user, require_permission, assert_task_ownership
+from backend.blockchain.indexer import indexer_service
 from backend.blockchain.transaction_service import transaction_service
 from backend.financial.ledger import ledger_service
 from backend.orchestrator.dag_builder import dag_builder
@@ -293,6 +294,38 @@ async def submit_multi_agent_task(
         "escrow": _escrow_response(escrow) if escrow else None
     }
 
+class ConfirmEscrowSchema(BaseModel):
+    tx_hash: str = Field(..., min_length=66, max_length=66, pattern=r"^0x[a-fA-F0-9]{64}$")
+
+
+@router.post("/{task_id}/confirm-escrow", dependencies=[Depends(require_permission("task:create"))])
+async def confirm_task_escrow(
+    task_id: str,
+    req: ConfirmEscrowSchema,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+):
+    """Verifies a client lockTaskEscrow tx receipt on-chain so execution begins immediately."""
+    task = (await session.execute(select(Task).where(Task.id == task_id))).scalar_one_or_none()
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found.")
+
+    user_roles = [ur.role.name for ur in user.user_roles] if hasattr(user, "user_roles") and user.user_roles else []
+    assert_task_ownership(task, user, user_roles)
+
+    escrow = await session.scalar(select(Escrow).where(Escrow.task_id == task_id))
+    if not escrow:
+        raise HTTPException(status_code=404, detail="No escrow is attached to this task.")
+
+    funded = await indexer_service.reconcile_created_escrow(session, escrow, tx_hash=req.tx_hash)
+    await session.refresh(escrow)
+    return {
+        "status": "success",
+        "funded": funded,
+        "escrow": _escrow_response(escrow),
+    }
+
+
 @router.post("/{task_id}/cancel")
 async def cancel_task(
     task_id: str,
@@ -388,6 +421,18 @@ async def get_task_details(
 
     user_roles = [assignment.role.name for assignment in user.user_roles]
     assert_task_ownership(task, user, user_roles)
+
+    if (
+        settings.BLOCKCHAIN_INDEXER_ENABLED
+        and settings.ENVIRONMENT != "testing"
+        and task.escrows
+        and task.escrows[0].status == "CREATED"
+    ):
+        try:
+            if await indexer_service.reconcile_created_escrow(session, task.escrows[0]):
+                await session.refresh(task)
+        except Exception:
+            await session.rollback()
 
     workflow_ids = [workflow.id for workflow in task.workflows]
     edges = (await session.scalars(

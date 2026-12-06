@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -8,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.agent_engine.llm_providers import (
     LLMProviderError, PermanentProviderError, UnconfiguredProviderError, llm_provider_factory,
 )
+from backend.blockchain.indexer import indexer_service
 from backend.blockchain.oracle import oracle_service
 from backend.config import settings
 from backend.db.models import (
@@ -30,6 +32,7 @@ class WorkerDaemonService:
     def __init__(self, worker_name: str | None = None):
         self.worker_name = worker_name or f"orchestrator-{uuid4().hex}"
         self._loop: asyncio.Task | None = None
+        self._last_escrow_reconcile_at: float = 0.0
 
     async def start(self) -> None:
         if self._loop is None:
@@ -45,11 +48,39 @@ class WorkerDaemonService:
             finally:
                 self._loop = None
 
+    async def _reconcile_created_escrows(self, session: AsyncSession) -> bool:
+        """Directly verifies recently created escrows on-chain so queued jobs do not stall behind indexer catch-up."""
+        if not settings.BLOCKCHAIN_INDEXER_ENABLED or settings.ENVIRONMENT == "testing":
+            return False
+        now = time.monotonic()
+        if now - self._last_escrow_reconcile_at < 5.0:
+            return False
+        self._last_escrow_reconcile_at = now
+
+        escrows = (await session.scalars(
+            select(Escrow)
+            .join(Task, Task.id == Escrow.task_id)
+            .where(Escrow.status == "CREATED", Task.status.in_(["CREATED", "QUEUED"]))
+            .order_by(Escrow.created_at.desc())
+            .limit(5)
+        )).all()
+        reconciled = False
+        for escrow in escrows:
+            try:
+                if await indexer_service.reconcile_created_escrow(session, escrow):
+                    reconciled = True
+            except Exception:
+                await session.rollback()
+                logger.debug("On-chain escrow reconciliation deferred for %s", escrow.id, exc_info=True)
+        return reconciled
+
     async def _poll(self) -> None:
         while True:
             try:
                 async with async_session_factory() as session:
                     if await self.process_ready_batch(session):
+                        continue
+                    if await self._reconcile_created_escrows(session):
                         continue
                     if settings.SETTLEMENT_ORACLE_PRIVATE_KEY:
                         await self._retry_pending_settlements(session)
