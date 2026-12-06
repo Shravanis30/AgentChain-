@@ -103,6 +103,7 @@ async def list_public_agents(session: AsyncSession = Depends(get_db)):
             "current_version": a.versions[-1].version if a.versions else "v1.0.0",
             "model_provider": a.versions[-1].model_provider if a.versions else "openai",
             "model_name": a.versions[-1].model_name if a.versions else "gpt-4o",
+            "source_repo": a.versions[-1].source_repo if a.versions else None,
             "created_at": a.created_at.isoformat(),
         })
     return results
@@ -233,6 +234,7 @@ async def list_my_agents(
             "current_version": a.versions[-1].version if a.versions else "v1.0.0",
             "model_provider": a.versions[-1].model_provider if a.versions else "openai",
             "model_name": a.versions[-1].model_name if a.versions else "gpt-4o",
+            "source_repo": a.versions[-1].source_repo if a.versions else None,
             "created_at": a.created_at.isoformat(),
             "updated_at": a.updated_at.isoformat(),
             "versions_count": len(a.versions)

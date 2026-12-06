@@ -112,6 +112,7 @@ export interface AgentItem {
   current_version_id?: string;
   model_provider?: string;
   model_name?: string;
+  source_repo?: string | null;
   system_instructions?: string;
   owner_id?: string;
   owner_name?: string;

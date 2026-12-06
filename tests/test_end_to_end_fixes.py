@@ -475,3 +475,116 @@ async def test_multi_agent_dag_collaboration_wallet_charge_and_admin_cleanup(cli
 
     del_usr = await client.delete(f"/api/v1/admin/users/{owner_b_id}", headers=admin_headers)
     assert del_usr.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_workspace_can_only_be_deployed_once_per_agent(client_and_session):
+    from backend.db.models import WorkspaceContainer
+    client, session = client_and_session
+
+    reg = await client.post("/api/v1/auth/register", json={
+        "email": "deployonce@example.com",
+        "password": "StrongPassword123!",
+        "full_name": "Deploy Once User",
+        "role": "AGENT_OWNER",
+    })
+    assert reg.status_code == 200
+    token = reg.json()["access_token"]
+    owner_id = reg.json()["user_id"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    ag_res = await client.post("/api/v1/agents", headers=headers, json={
+        "name": "GPT Researcher Single Deploy",
+        "slug": "gpt-researcher-single",
+        "description": "Research agent",
+        "category": "research",
+        "price_per_call_usdc": 0.5,
+        "pricing_model": "pay_per_call",
+        "initial_version": {
+            "version": "v1.0.0",
+            "system_instructions": "Research carefully",
+            "model_provider": "openai",
+            "model_name": "gpt-4o",
+            "source_type": "REPO_BACKED",
+            "source_repo": "Shravanis30/gpt-researcher",
+            "source_ref": "main",
+        },
+    })
+    assert ag_res.status_code in (200, 201), ag_res.text
+    agent_id = ag_res.json()["agent_id"]
+
+    # Record a failed ERROR workspace first: retry should still be allowed
+    err_ws = WorkspaceContainer(
+        id="ws-failed-attempt",
+        owner_id=owner_id,
+        agent_id=agent_id,
+        resource_tier="MEDIUM",
+        pricing_mode="PER_HOUR",
+        rate_usdc=15.0,
+        status="ERROR",
+        ram_usage_mb=1024,
+    )
+    session.add(err_ws)
+    await session.commit()
+
+    # Now record a live RUNNING workspace for that agent
+    live_ws = WorkspaceContainer(
+        id="ws-live-deployed",
+        owner_id=owner_id,
+        agent_id=agent_id,
+        resource_tier="MEDIUM",
+        pricing_mode="PER_HOUR",
+        rate_usdc=15.0,
+        status="RUNNING",
+        ram_usage_mb=1024,
+    )
+    session.add(live_ws)
+    await session.commit()
+
+    # Attempting to deploy again via /workspaces or /deploy-github must return 409 Conflict
+    dup_ws = await client.post("/api/v1/workspaces", headers=headers, json={
+        "agent_id": agent_id,
+        "resource_tier": "MEDIUM",
+        "pricing_mode": "PER_HOUR",
+        "rate_usdc": 15.0,
+    })
+    assert dup_ws.status_code == 409
+
+    dup_gh = await client.post("/api/v1/workspaces/deploy-github", headers=headers, json={
+        "repo_full_name": "Shravanis30/gpt-researcher",
+        "branch": "main",
+        "resource_tier": "MEDIUM",
+        "pricing_mode": "PER_HOUR",
+        "rate_usdc": 15.0,
+    })
+    assert dup_gh.status_code == 409
+
+    # GET /agents/me and /workspaces/me include source_repo metadata
+    my_ags = await client.get("/api/v1/agents/me", headers=headers)
+    assert my_ags.status_code == 200
+    assert my_ags.json()[0]["source_repo"] == "Shravanis30/gpt-researcher"
+
+    my_ws = await client.get("/api/v1/workspaces/me", headers=headers)
+    assert my_ws.status_code == 200
+    live_items = [w for w in my_ws.json() if w["id"] == "ws-live-deployed"]
+    assert live_items and live_items[0]["source_repo"] == "Shravanis30/gpt-researcher"
+
+
+def test_github_client_read_source_archive_handles_large_repo_assets():
+    import io
+    import tarfile
+    from backend.build_engine.github_client import GitHubClient
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, data in [
+            ("repo-sha/Dockerfile", b"FROM python:3.11-slim\n"),
+            ("repo-sha/main.py", b"print('ok')\n"),
+            ("repo-sha/docs/large_demo.bin", b"\x00" * (3 * 1024 * 1024)),
+        ]:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+
+    files = GitHubClient._read_source_archive(buf.getvalue())
+    assert files == {"Dockerfile": "FROM python:3.11-slim\n", "main.py": "print('ok')\n"}

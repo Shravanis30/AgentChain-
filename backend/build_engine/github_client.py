@@ -62,8 +62,8 @@ class GitHubClient:
             raise ValueError("Invalid GitHub repository name.")
         headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
                    "X-GitHub-Api-Version": "2026-03-10"}
-        limit = 10 * 1024 * 1024
-        async with httpx.AsyncClient(timeout=15) as client:
+        limit = 50 * 1024 * 1024
+        async with httpx.AsyncClient(timeout=45) as client:
             response = await client.get(
                 f"https://api.github.com/repos/{repo}/tarball/{quote(ref, safe='')}", headers=headers,
             )
@@ -79,7 +79,7 @@ class GitHubClient:
                 async for chunk in archive.aiter_bytes():
                     raw.extend(chunk)
                     if len(raw) > limit:
-                        raise ValueError("Repository archive exceeds 10 MiB.")
+                        raise ValueError("Repository archive exceeds 50 MiB.")
         return GitHubClient._read_source_archive(raw)
 
     @staticmethod
@@ -89,14 +89,19 @@ class GitHubClient:
         with tarfile.open(fileobj=io.BytesIO(raw), mode="r|gz") as archive:
             for count, member in enumerate(archive, 1):
                 path = PurePosixPath(member.name)
-                if count > 2000 or path.is_absolute() or ".." in path.parts:
+                if count > 5000 or path.is_absolute() or ".." in path.parts:
                     raise ValueError("Repository archive exceeds inspection limits or contains an invalid path.")
                 if not member.isfile() or len(path.parts) < 2:
                     continue
+                if member.size > 2 * 1024 * 1024:
+                    continue
                 total += member.size
-                if total > 20 * 1024 * 1024:
-                    raise ValueError("Repository contents exceed 20 MiB.")
-                payload = archive.extractfile(member).read()
+                if total > 100 * 1024 * 1024:
+                    raise ValueError("Repository contents exceed 100 MiB.")
+                extracted = archive.extractfile(member)
+                if extracted is None:
+                    continue
+                payload = extracted.read()
                 try:
                     files[str(PurePosixPath(*path.parts[1:]))] = payload.decode("utf-8")
                 except UnicodeDecodeError:

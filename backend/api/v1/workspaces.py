@@ -62,6 +62,7 @@ class WorkspaceResponse(BaseModel):
     active_lease: Optional[Dict[str, Any]] = None
     total_leases_count: int = 0
     total_earnings_usdc: float = 0.0
+    source_repo: Optional[str] = None
 
 class RentWorkspaceRequest(BaseModel):
     duration_hours: int = Field(24, ge=1)
@@ -111,6 +112,17 @@ async def create_workspace(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You can only deploy workspaces for agents you own."
+        )
+
+    existing_ws_stmt = select(WorkspaceContainer).where(
+        WorkspaceContainer.agent_id == agent.id,
+        WorkspaceContainer.status != "ERROR",
+    ).limit(1)
+    existing_ws = (await db.execute(existing_ws_stmt)).scalar_one_or_none()
+    if existing_ws:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Agent '{agent.name}' is already deployed (workspace {existing_ws.id}). Each agent can only be deployed once."
         )
 
     ws_id = str(uuid.uuid4())
@@ -253,6 +265,16 @@ async def deploy_from_github(
 
         agent.current_version_id = version.id
     else:
+        existing_ws_stmt = select(WorkspaceContainer).where(
+            WorkspaceContainer.agent_id == agent.id,
+            WorkspaceContainer.status != "ERROR",
+        ).limit(1)
+        existing_ws = (await db.execute(existing_ws_stmt)).scalar_one_or_none()
+        if existing_ws:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Repository '{payload.repo_full_name}' is already deployed (workspace {existing_ws.id}). Each agent can only be deployed once."
+            )
         # Use existing version or append new version
         version_stmt = select(AgentVersion).where(
             AgentVersion.agent_id == agent.id,
@@ -400,6 +422,13 @@ async def get_my_workspaces(
 
         total_earnings = sum(float(l.net_owner_payout) for l in leases if l.status in ["ACTIVE", "COMPLETED"])
 
+        version_row = (await db.execute(
+            select(AgentVersion.source_repo)
+            .where(AgentVersion.agent_id == w.agent_id, AgentVersion.source_repo.is_not(None))
+            .order_by(AgentVersion.created_at.desc())
+            .limit(1)
+        )).scalar_one_or_none()
+
         output.append(
             WorkspaceResponse(
                 id=w.id,
@@ -416,7 +445,8 @@ async def get_my_workspaces(
                 created_at=w.created_at.isoformat(),
                 active_lease=active_lease_data,
                 total_leases_count=len(leases),
-                total_earnings_usdc=round(total_earnings, 4)
+                total_earnings_usdc=round(total_earnings, 4),
+                source_repo=version_row,
             )
         )
 

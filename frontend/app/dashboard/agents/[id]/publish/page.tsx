@@ -36,6 +36,7 @@ export default function PublishAgentPage() {
   const [txHash, setTxHash] = useState<string | null>(null);
   const [isSubmittingReview, setIsSubmittingReview] = useState<boolean>(false);
   const [reviewMessage, setReviewMessage] = useState<string | null>(null);
+  const [hasDeployedWorkspace, setHasDeployedWorkspace] = useState<boolean>(false);
 
   useEffect(() => {
     if (agentId) {
@@ -64,6 +65,16 @@ export default function PublishAgentPage() {
         } catch {
           setBuildData({ status: 'PROMPT_ONLY' });
         }
+      }
+      try {
+        const myWorkspaces = await api.getMyWorkspaces();
+        if (Array.isArray(myWorkspaces)) {
+          setHasDeployedWorkspace(
+            myWorkspaces.some((ws: any) => ws.agent_id === agentId && ws.status !== 'ERROR')
+          );
+        }
+      } catch {
+        // Ignore workspace fetch failures for public/non-authenticated reads
       }
     } catch (err) {
       console.warn('Failed to fetch agent detail:', err);
@@ -312,16 +323,29 @@ export default function PublishAgentPage() {
               </h3>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-                <Link
-                  href="/dashboard/deploy"
-                  className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-cyan-500 transition-all flex items-center space-x-3 text-slate-900 dark:text-white font-bold text-xs"
-                >
-                  <Server className="w-5 h-5 text-cyan-500 shrink-0" />
-                  <div>
-                    <p>Deploy to Virtual Workspace</p>
-                    <p className="text-[10px] font-mono text-slate-500 font-normal">Provision isolated runtime node</p>
-                  </div>
-                </Link>
+                {!hasDeployedWorkspace ? (
+                  <Link
+                    href="/dashboard/deploy"
+                    className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-cyan-500 transition-all flex items-center space-x-3 text-slate-900 dark:text-white font-bold text-xs"
+                  >
+                    <Server className="w-5 h-5 text-cyan-500 shrink-0" />
+                    <div>
+                      <p>Deploy to Virtual Workspace</p>
+                      <p className="text-[10px] font-mono text-slate-500 font-normal">Provision isolated runtime node</p>
+                    </div>
+                  </Link>
+                ) : (
+                  <Link
+                    href="/dashboard/workspaces"
+                    className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-emerald-500/30 hover:border-emerald-500 transition-all flex items-center space-x-3 text-slate-900 dark:text-white font-bold text-xs"
+                  >
+                    <Server className="w-5 h-5 text-emerald-500 shrink-0" />
+                    <div>
+                      <p>Workspace Already Deployed</p>
+                      <p className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 font-normal">Manage runtime in My Workspaces →</p>
+                    </div>
+                  </Link>
+                )}
 
                 <Link
                   href="/marketplace"

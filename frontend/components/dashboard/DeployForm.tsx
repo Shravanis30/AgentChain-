@@ -39,6 +39,8 @@ export function DeployForm({ onDeployed }: DeployFormProps) {
 
   // Existing Agents Mode State
   const [agents, setAgents] = useState<AgentItem[]>([]);
+  const [workspaces, setWorkspaces] = useState<any[]>([]);
+  const [loadingWorkspaces, setLoadingWorkspaces] = useState<boolean>(true);
   const [selectedAgentId, setSelectedAgentId] = useState<string>('');
   const [buildStatuses, setBuildStatuses] = useState<Record<string, any>>({});
 
@@ -76,11 +78,26 @@ export function DeployForm({ onDeployed }: DeployFormProps) {
 
   const terminalEndRef = useRef<HTMLDivElement>(null);
 
-  // Load existing agents and GitHub repositories
+  // Load existing agents, workspaces, and GitHub repositories
   useEffect(() => {
-    loadAgents();
-    loadGitHub();
+    refreshDeployables();
   }, []);
+
+  const refreshDeployables = async () => {
+    await Promise.all([loadWorkspaces(), loadAgents(), loadGitHub()]);
+  };
+
+  const loadWorkspaces = async () => {
+    setLoadingWorkspaces(true);
+    try {
+      const wsList = await api.getMyWorkspaces();
+      setWorkspaces(Array.isArray(wsList) ? wsList : []);
+    } catch {
+      setWorkspaces([]);
+    } finally {
+      setLoadingWorkspaces(false);
+    }
+  };
 
   const loadAgents = async () => {
     try {
@@ -218,6 +235,7 @@ export function DeployForm({ onDeployed }: DeployFormProps) {
               setDeployStep(5);
               setIsLive(true);
               setIsDeploying(false);
+              refreshDeployables();
             } else if (data.status === 'FAILED' || data.status === 'BLOCKED_SECRET') {
               setDeployError(`Build pipeline failed: ${data.status}`);
               setIsDeploying(false);
@@ -258,6 +276,7 @@ export function DeployForm({ onDeployed }: DeployFormProps) {
             setDeployStep(5);
             setIsDeploying(false);
             setDeployedWorkspace((prev: any) => ({ ...prev, ...wsInfo }));
+            refreshDeployables();
             clearInterval(pollInterval);
             socket?.close();
           } else if (wsInfo && wsInfo.status === 'ERROR') {
@@ -363,6 +382,7 @@ export function DeployForm({ onDeployed }: DeployFormProps) {
       setIsLive(true);
       setIsDeploying(false);
       setTerminalLogs((prev) => `${prev}\n✓ Docker container provisioned successfully.\n✓ Container ID: ${res.docker_container_id || res.id}\n[DEPLOY READY] Virtual Workspace is RUNNING!`);
+      refreshDeployables();
       if (onDeployed) onDeployed();
     } catch (err: any) {
       setDeployError(err?.message || 'Failed to provision container workspace.');
@@ -370,10 +390,56 @@ export function DeployForm({ onDeployed }: DeployFormProps) {
     }
   };
 
-  const filteredRepos = gitHubRepos.filter((r) =>
+  const deployedAgentIds = new Set(
+    workspaces.filter((w) => w.status && w.status !== 'ERROR').map((w) => w.agent_id)
+  );
+  const deployedRepoNames = new Set(
+    [
+      ...workspaces
+        .filter((w) => w.status && w.status !== 'ERROR' && w.source_repo)
+        .map((w) => String(w.source_repo).toLowerCase()),
+      ...agents
+        .filter((ag) => deployedAgentIds.has(ag.id) && ag.source_repo)
+        .map((ag) => String(ag.source_repo).toLowerCase()),
+    ]
+  );
+
+  const availableAgents = agents.filter((ag) => !deployedAgentIds.has(ag.id));
+  const availableRepos = gitHubRepos.filter(
+    (r) => !deployedRepoNames.has(String(r.full_name || '').toLowerCase())
+  );
+
+  useEffect(() => {
+    if (availableAgents.length === 0) {
+      if (selectedAgentId) setSelectedAgentId('');
+    } else if (!availableAgents.some((ag) => ag.id === selectedAgentId)) {
+      setSelectedAgentId(availableAgents[0].id);
+    }
+  }, [agents, workspaces]);
+
+  useEffect(() => {
+    if (availableRepos.length === 0) {
+      if (selectedRepo) setSelectedRepo(null);
+    } else if (!selectedRepo || !availableRepos.some((r) => r.full_name === selectedRepo.full_name)) {
+      setSelectedRepo(availableRepos[0]);
+      setProjectName(availableRepos[0].name || '');
+      setSelectedBranch(availableRepos[0].default_branch || 'main');
+    }
+  }, [gitHubRepos, agents, workspaces]);
+
+  const filteredRepos = availableRepos.filter((r) =>
     r.full_name?.toLowerCase().includes(searchRepoQuery.toLowerCase()) ||
     r.name?.toLowerCase().includes(searchRepoQuery.toLowerCase())
   );
+
+  const allAlreadyDeployed =
+    !loadingWorkspaces &&
+    !loadingRepos &&
+    !isDeploying &&
+    !isLive &&
+    availableAgents.length === 0 &&
+    availableRepos.length === 0 &&
+    (agents.length > 0 || gitHubRepos.length > 0);
 
   return (
     <div className="space-y-8 max-w-5xl mx-auto">
@@ -486,18 +552,20 @@ export function DeployForm({ onDeployed }: DeployFormProps) {
                 >
                   <span>Open in My Workspaces →</span>
                 </a>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsDeploying(false);
-                    setIsLive(false);
-                    setDeployedWorkspace(null);
-                    setTerminalLogs('');
-                  }}
-                  className="px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono text-xs font-bold hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors min-h-[44px] flex items-center justify-center"
-                >
-                  Deploy Another Project
-                </button>
+                {(availableRepos.length > 0 || availableAgents.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsDeploying(false);
+                      setIsLive(false);
+                      setDeployedWorkspace(null);
+                      setTerminalLogs('');
+                    }}
+                    className="px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono text-xs font-bold hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors min-h-[44px] flex items-center justify-center"
+                  >
+                    Deploy Another Project
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -606,8 +674,34 @@ export function DeployForm({ onDeployed }: DeployFormProps) {
         </motion.div>
       )}
 
+      {/* ALREADY DEPLOYED GUARD (ONCE DEPLOYED, HIDE FORM) */}
+      {allAlreadyDeployed && (
+        <div className="p-8 sm:p-12 rounded-3xl bg-white dark:bg-slate-900/80 border border-emerald-500/30 text-center space-y-4 shadow-xl">
+          <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
+            <CheckCircle2 className="w-8 h-8" />
+          </div>
+          <div className="max-w-md mx-auto space-y-1.5">
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+              Agent Already Deployed
+            </h2>
+            <p className="text-xs text-slate-500 font-mono leading-relaxed">
+              Each agent and repository can only be deployed once. All of your created agents and connected repositories already have active workspace deployments.
+            </p>
+          </div>
+          <div className="pt-2">
+            <a
+              href="/dashboard/workspaces"
+              className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold font-mono text-xs shadow-md transition-colors min-h-[44px]"
+            >
+              <span>Manage in My Workspaces</span>
+              <ArrowRight className="w-4 h-4" />
+            </a>
+          </div>
+        </div>
+      )}
+
       {/* TAB 1: IMPORT FROM GITHUB (VERCEL / RENDER STYLE) */}
-      {activeTab === 'GITHUB' && !isDeploying && !isLive && (
+      {activeTab === 'GITHUB' && !isDeploying && !isLive && !allAlreadyDeployed && (
         <div className="space-y-6">
           {/* GitHub Connection State */}
           {!hasGitHubAccess ? (
@@ -646,7 +740,9 @@ export function DeployForm({ onDeployed }: DeployFormProps) {
                     </div>
                     <div>
                       <h2 className="text-base font-bold text-slate-900 dark:text-white">Select Repository to Deploy</h2>
-                      <p className="text-xs text-slate-500 font-mono">Found {gitHubRepos.length} connected repository sources</p>
+                      <p className="text-xs text-slate-500 font-mono">
+                        Showing {availableRepos.length} undeployed repository sources ({gitHubRepos.length - availableRepos.length} already deployed)
+                      </p>
                     </div>
                   </div>
 
@@ -664,6 +760,15 @@ export function DeployForm({ onDeployed }: DeployFormProps) {
                 </div>
 
                 {/* Repo List Grid */}
+                {filteredRepos.length === 0 ? (
+                  <div className="p-6 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-2">
+                    <p className="text-xs font-mono text-slate-500">
+                      {availableRepos.length === 0
+                        ? 'All connected repositories are already deployed (each repository can only be deployed once).'
+                        : 'No repositories match your search filter.'}
+                    </p>
+                  </div>
+                ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[280px] overflow-y-auto pr-1">
                   {filteredRepos.map((repo) => {
                     const isSelected = selectedRepo?.full_name === repo.full_name;
@@ -713,6 +818,7 @@ export function DeployForm({ onDeployed }: DeployFormProps) {
                     );
                   })}
                 </div>
+                )}
               </div>
 
               {/* Vercel / Render Deployment Configuration Form */}
@@ -922,7 +1028,7 @@ export function DeployForm({ onDeployed }: DeployFormProps) {
       )}
 
       {/* TAB 2: DEPLOY EXISTING AGENT */}
-      {activeTab === 'EXISTING' && !isDeploying && !isLive && (
+      {activeTab === 'EXISTING' && !isDeploying && !isLive && !allAlreadyDeployed && (
         <form onSubmit={handleDeployExistingAgent} className="p-6 sm:p-8 rounded-3xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 space-y-6 shadow-xl">
           <div className="flex items-center space-x-3 pb-4 border-b border-slate-200 dark:border-slate-800">
             <div className="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/30 flex items-center justify-center text-cyan-500">
@@ -944,10 +1050,14 @@ export function DeployForm({ onDeployed }: DeployFormProps) {
               required
               className="w-full px-4 py-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-xs font-mono focus:outline-none focus:ring-2 focus:ring-cyan-500/50"
             >
-              {agents.length === 0 ? (
-                <option value="">No agents found (create an agent first)</option>
+              {availableAgents.length === 0 ? (
+                <option value="">
+                  {agents.length > 0
+                    ? 'All your agents are already deployed (each agent can only be deployed once)'
+                    : 'No agents found (create an agent first)'}
+                </option>
               ) : (
-                agents.map((ag) => (
+                availableAgents.map((ag) => (
                   <option key={ag.id} value={ag.id}>
                     {ag.name} ({ag.current_version || 'v1.0.0'}) • {ag.status} • {ag.category}
                   </option>
@@ -990,8 +1100,8 @@ export function DeployForm({ onDeployed }: DeployFormProps) {
             <CurrencyDisclaimer />
             <button
               type="submit"
-              disabled={isDeploying || agents.length === 0}
-              className="px-6 py-3 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:opacity-95 text-white font-bold font-mono text-sm shadow-xl shadow-cyan-500/20 transition-all flex items-center justify-center space-x-2 min-h-[44px] w-full sm:w-auto"
+              disabled={isDeploying || availableAgents.length === 0}
+              className="px-6 py-3 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:opacity-95 text-white font-bold font-mono text-sm shadow-xl shadow-cyan-500/20 transition-all flex items-center justify-center space-x-2 min-h-[44px] w-full sm:w-auto disabled:opacity-50"
             >
               <Server className="w-4 h-4" />
               <span>Launch Workspace Container</span>

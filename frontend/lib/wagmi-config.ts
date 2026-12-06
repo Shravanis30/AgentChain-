@@ -1,7 +1,7 @@
 import { getDefaultConfig } from '@rainbow-me/rainbowkit';
 import { injectedWallet } from '@rainbow-me/rainbowkit/wallets';
 import { polygonAmoy, polygon, mainnet, sepolia, foundry } from 'wagmi/chains';
-import { http } from 'wagmi';
+import { http, fallback } from 'wagmi';
 import type { EIP1193Provider } from 'viem';
 
 const projectId = process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID;
@@ -36,10 +36,13 @@ export const wagmiConfig = getDefaultConfig({
   chains: localChain ? [localChain] : [polygonAmoy, polygon, mainnet, sepolia],
   transports: {
     [foundry.id]: http(localRpcUrl),
-    [polygonAmoy.id]: http(),
-    [polygon.id]: http(),
-    [mainnet.id]: http(),
-    [sepolia.id]: http(),
+    [polygonAmoy.id]: fallback([
+      http('https://rpc-amoy.polygon.technology'),
+      http('https://polygon-amoy-bor-rpc.publicnode.com'),
+    ]),
+    [polygon.id]: http('https://polygon-bor-rpc.publicnode.com'),
+    [mainnet.id]: http('https://ethereum-rpc.publicnode.com'),
+    [sepolia.id]: http('https://ethereum-sepolia-rpc.publicnode.com'),
   },
   ssr: true,
 });
