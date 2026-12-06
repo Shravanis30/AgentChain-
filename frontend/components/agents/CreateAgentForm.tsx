@@ -548,11 +548,21 @@ export function CreateAgentForm({ onCreated }: CreateAgentFormProps) {
                   onChange={(e) => {
                     const provider = e.target.value;
                     setModelProvider(provider);
-                    setModelName(provider === 'local' ? (demoModel || 'qwen2.5:1.5b') :
-                      provider === 'anthropic' ? 'claude-3-5-haiku-20241022' : 'gpt-4o');
+                    const defaults: Record<string, string> = {
+                      groq: 'llama-3.3-70b-versatile',
+                      google: 'gemini-2.0-flash',
+                      openrouter: 'meta-llama/llama-3.3-70b-instruct:free',
+                      anthropic: 'claude-3-5-haiku-20241022',
+                      local: demoModel || 'qwen2.5:1.5b',
+                      openai: 'gpt-4o-mini',
+                    };
+                    setModelName(defaults[provider] || 'gpt-4o-mini');
                   }}
                 className="w-full px-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white text-xs font-mono min-h-[44px]"
               >
+                <option value="groq">Groq (Free Tier — Llama 3.3)</option>
+                <option value="google">Google Gemini (Free Tier)</option>
+                <option value="openrouter">OpenRouter (Free / Multi-Model)</option>
                 <option value="openai">OpenAI</option>
                 <option value="anthropic">Anthropic</option>
                 <option value="local">Local Ollama (no API key)</option>

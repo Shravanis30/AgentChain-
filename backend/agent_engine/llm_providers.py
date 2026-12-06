@@ -41,11 +41,22 @@ class LLMProvider(ABC):
         pass
 
 
-class OpenAIProvider(LLMProvider):
-    """Production OpenAI LLM Provider."""
+def _is_usable_key(key: str) -> bool:
+    return bool(key) and not key.startswith(("sk-placeholder", "sk-test", "sk-mock", "test", "placeholder", "mock"))
 
-    def __init__(self):
-        self.api_key = os.getenv("OPENAI_API_KEY", settings.OPENAI_API_KEY)
+
+class OpenAICompatibleProvider(LLMProvider):
+    """Shared chat-completions implementation for OpenAI-compatible HTTP APIs."""
+
+    provider_id: str = "openai"
+    env_key_name: str = "OPENAI_API_KEY"
+    base_url: str = "https://api.openai.com/v1"
+    allow_custom_billing_msg: bool = False
+
+    def __init__(self, api_key: str, base_url: Optional[str] = None):
+        self.api_key = api_key
+        if base_url:
+            self.base_url = base_url.rstrip("/")
 
     async def generate_response(
         self,
@@ -57,19 +68,20 @@ class OpenAIProvider(LLMProvider):
         rag_context: Optional[str] = None
     ) -> Dict[str, Any]:
         if not self.api_key or self.api_key.startswith(("sk-placeholder", "sk-test")):
-            raise UnconfiguredProviderError("OPENAI_API_KEY is unconfigured.")
+            raise UnconfiguredProviderError(f"{self.env_key_name} is unconfigured.")
 
+        endpoint = f"{self.base_url.rstrip('/')}/chat/completions"
         try:
             import httpx
             async with httpx.AsyncClient(timeout=60.0) as client:
                 resp = await client.post(
-                    "https://api.openai.com/v1/chat/completions",
+                    endpoint,
                     headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
                     json={
                         "model": model_name,
                         "messages": [
                             {"role": "system", "content": system_instructions},
-                            {"role": "user", "content": f"{rag_context + '\n\n' if rag_context else ''}{user_prompt}"}
+                            {"role": "user", "content": f"{rag_context + chr(10)*2 if rag_context else ''}{user_prompt}"}
                         ],
                         "temperature": temperature,
                         "max_tokens": max_tokens
@@ -82,17 +94,20 @@ class OpenAIProvider(LLMProvider):
                             code = error.get("code") if isinstance(error, dict) else None
                         except (ValueError, AttributeError):
                             code = None
-                        if code in {"credit_balance_exhausted", "insufficient_quota", "billing_hard_limit_reached"}:
+                        if self.allow_custom_billing_msg and code in {
+                            "credit_balance_exhausted", "insufficient_quota", "billing_hard_limit_reached"
+                        }:
                             raise PermanentProviderError(
                                 "OpenAI API credits are exhausted or spending is capped. Check API billing before retrying."
                             )
-                    raise LLMProviderError(f"OpenAI API Error ({resp.status_code})")
+                        raise LLMProviderError(f"{self.provider_id} rate limit or quota reached (429)")
+                    raise LLMProviderError(f"{self.provider_id} API Error ({resp.status_code})")
 
                 data = resp.json()
                 content = data["choices"][0]["message"]["content"]
                 usage = data.get("usage", {})
-                prompt_tokens = usage.get("prompt_tokens", 100)
-                completion_tokens = usage.get("completion_tokens", 200)
+                prompt_tokens = int(usage.get("prompt_tokens", 100))
+                completion_tokens = int(usage.get("completion_tokens", 200))
                 cost = self.calculate_cost_usdc(model_name, prompt_tokens, completion_tokens)
 
                 return {
@@ -101,13 +116,45 @@ class OpenAIProvider(LLMProvider):
                     "completion_tokens": completion_tokens,
                     "total_tokens": prompt_tokens + completion_tokens,
                     "cost_usdc": cost,
-                    "model_provider": "openai",
+                    "model_provider": self.provider_id,
                     "model_name": model_name
                 }
         except Exception as e:
             if isinstance(e, (UnconfiguredProviderError, LLMProviderError)):
                 raise e
-            raise LLMProviderError(f"OpenAI Client Error: {str(e)}")
+            raise LLMProviderError(f"{self.provider_id} Client Error: {str(e)}")
+
+    def calculate_cost_usdc(self, model_name: str, prompt_tokens: int, completion_tokens: int) -> float:
+        return 0.0
+
+
+class OpenAIProvider(OpenAICompatibleProvider):
+    """Production OpenAI (or OpenAI-compatible custom endpoint) LLM Provider."""
+
+    provider_id = "openai"
+    env_key_name = "OPENAI_API_KEY"
+    allow_custom_billing_msg = True
+
+    def __init__(self):
+        base = os.getenv("OPENAI_BASE_URL", settings.OPENAI_BASE_URL) or "https://api.openai.com/v1"
+        super().__init__(api_key=os.getenv("OPENAI_API_KEY", settings.OPENAI_API_KEY), base_url=base)
+
+    async def generate_response(
+        self,
+        system_instructions: str,
+        user_prompt: str,
+        model_name: str,
+        temperature: float = 0.7,
+        max_tokens: int = 4096,
+        rag_context: Optional[str] = None
+    ) -> Dict[str, Any]:
+        override_model = os.getenv("OPENAI_MODEL", settings.OPENAI_MODEL).strip()
+        eff_model = override_model if (override_model and self.base_url != "https://api.openai.com/v1") else model_name
+        res = await super().generate_response(
+            system_instructions, user_prompt, eff_model, temperature, max_tokens, rag_context
+        )
+        res["cost_usdc"] = self.calculate_cost_usdc(eff_model, res["prompt_tokens"], res["completion_tokens"])
+        return res
 
     def calculate_cost_usdc(self, model_name: str, prompt_tokens: int, completion_tokens: int) -> float:
         # Rates per 1k tokens
@@ -288,62 +335,30 @@ class GoogleProvider(LLMProvider):
         return round((prompt_tokens * 0.0001 / 1000) + (completion_tokens * 0.0004 / 1000), 6)
 
 
-class OpenRouterProvider(LLMProvider):
-    """Production OpenRouter LLM Provider."""
+class OpenRouterProvider(OpenAICompatibleProvider):
+    """Production OpenRouter LLM Provider (supports free `:free` models and multi-model routing)."""
+
+    provider_id = "openrouter"
+    env_key_name = "OPENROUTER_API_KEY"
+    base_url = "https://openrouter.ai/api/v1"
 
     def __init__(self):
-        self.api_key = os.getenv("OPENROUTER_API_KEY", "")
+        super().__init__(api_key=os.getenv("OPENROUTER_API_KEY", settings.OPENROUTER_API_KEY))
 
-    async def generate_response(
-        self, system_instructions: str, user_prompt: str, model_name: str,
-        temperature: float = 0.7, max_tokens: int = 4096, rag_context: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        if not self.api_key or self.api_key.startswith(("sk-placeholder", "sk-test")):
-            raise UnconfiguredProviderError("OPENROUTER_API_KEY is unconfigured.")
-        import httpx
-        prompt = f"{rag_context}\n\n{user_prompt}" if rag_context else user_prompt
-        try:
-            async with httpx.AsyncClient(timeout=60.0) as client:
-                resp = await client.post(
-                    "https://openrouter.ai/api/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
-                    json={
-                        "model": model_name,
-                        "messages": [
-                            {"role": "system", "content": system_instructions},
-                            {"role": "user", "content": prompt},
-                        ],
-                        "temperature": temperature,
-                        "max_tokens": max_tokens,
-                    },
-                )
-                if resp.status_code != 200:
-                    raise LLMProviderError(f"OpenRouter API Error ({resp.status_code})")
-                data = resp.json()
-                text = data["choices"][0]["message"]["content"]
-                usage = data.get("usage", {})
-                prompt_tokens = int(usage.get("prompt_tokens", 0))
-                completion_tokens = int(usage.get("completion_tokens", 0))
-                return {
-                    "output_text": text,
-                    "prompt_tokens": prompt_tokens,
-                    "completion_tokens": completion_tokens,
-                    "total_tokens": prompt_tokens + completion_tokens,
-                    "cost_usdc": 0.0,
-                    "model_provider": "openrouter",
-                    "model_name": model_name,
-                }
-        except Exception as e:
-            if isinstance(e, (UnconfiguredProviderError, LLMProviderError)):
-                raise e
-            raise LLMProviderError(f"OpenRouter Client Error: {str(e)}")
 
-    def calculate_cost_usdc(self, model_name: str, prompt_tokens: int, completion_tokens: int) -> float:
-        return 0.0
+class GroqProvider(OpenAICompatibleProvider):
+    """Production Groq LLM Provider (generous free tier + sub-second Llama 3.3 inference)."""
+
+    provider_id = "groq"
+    env_key_name = "GROQ_API_KEY"
+    base_url = "https://api.groq.com/openai/v1"
+
+    def __init__(self):
+        super().__init__(api_key=os.getenv("GROQ_API_KEY", settings.GROQ_API_KEY))
 
 
 class LLMProviderFactory:
-    """Factory creating configured LLM provider instances."""
+    """Factory creating configured LLM provider instances and resilient quota fallbacks."""
 
     @staticmethod
     def get_provider(provider_name: str) -> LLMProvider:
@@ -356,9 +371,83 @@ class LLMProviderFactory:
             return GoogleProvider()
         elif p_name == "openrouter":
             return OpenRouterProvider()
+        elif p_name == "groq":
+            return GroqProvider()
         elif p_name == "local":
             return OllamaProvider()
         else:
-            raise UnconfiguredProviderError(f"Unsupported LLM provider '{provider_name}'.")
+            raise ValueError(f"Unsupported LLM provider: {provider_name}")
+
+    @staticmethod
+    def configured_fallbacks(exclude_provider: Optional[str] = None) -> list[tuple[str, str]]:
+        """Ordered list of configured backup (provider, default_model) pairs for quota/error failover."""
+        candidates = [
+            ("groq", os.getenv("GROQ_MODEL", settings.GROQ_MODEL), os.getenv("GROQ_API_KEY", settings.GROQ_API_KEY)),
+            ("google", os.getenv("GOOGLE_MODEL", settings.GOOGLE_MODEL), os.getenv("GOOGLE_API_KEY", settings.GOOGLE_API_KEY)),
+            ("openrouter", os.getenv("OPENROUTER_MODEL", settings.OPENROUTER_MODEL), os.getenv("OPENROUTER_API_KEY", settings.OPENROUTER_API_KEY)),
+            ("openai", os.getenv("OPENAI_MODEL", settings.OPENAI_MODEL) or "gpt-4o-mini", os.getenv("OPENAI_API_KEY", settings.OPENAI_API_KEY)),
+            ("anthropic", "claude-3-5-haiku-20241022", os.getenv("ANTHROPIC_API_KEY", settings.ANTHROPIC_API_KEY)),
+        ]
+        result = [
+            (name, model)
+            for name, model, key in candidates
+            if name != (exclude_provider or "").lower() and _is_usable_key(key)
+        ]
+        if (exclude_provider or "").lower() != "local" and settings.OLLAMA_BASE_URL:
+            result.append(("local", settings.OLLAMA_MODEL))
+        return result
+
+    def resolve_default_provider_and_model(self) -> tuple[str, str]:
+        """Selects the best configured default (provider, model) for newly deployed workspace agents."""
+        if _is_usable_key(os.getenv("OPENAI_API_KEY", settings.OPENAI_API_KEY)):
+            model = os.getenv("OPENAI_MODEL", settings.OPENAI_MODEL) or "gpt-4o"
+            return ("openai", model)
+        fallbacks = self.configured_fallbacks()
+        if fallbacks:
+            return fallbacks[0]
+        return ("local", settings.OLLAMA_MODEL)
+
+    async def generate_with_fallback(
+        self,
+        provider_name: str,
+        model_name: str,
+        system_instructions: str,
+        user_prompt: str,
+        temperature: float = 0.7,
+        max_tokens: int = 4096,
+        rag_context: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Calls the requested provider and automatically fails over to configured backup providers on quota/API failures."""
+        primary_provider = self.get_provider(provider_name)
+        try:
+            return await primary_provider.generate_response(
+                system_instructions=system_instructions,
+                user_prompt=user_prompt,
+                model_name=model_name,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                rag_context=rag_context,
+            )
+        except LLMProviderError as primary_err:
+            fallbacks = self.configured_fallbacks(exclude_provider=provider_name)
+            if not fallbacks:
+                raise primary_err
+            for fb_provider, fb_model in fallbacks:
+                logger.warning(
+                    "[LLM FALLBACK] %s/%s failed (%s); failing over to %s/%s",
+                    provider_name, model_name, primary_err, fb_provider, fb_model,
+                )
+                try:
+                    return await self.get_provider(fb_provider).generate_response(
+                        system_instructions=system_instructions,
+                        user_prompt=user_prompt,
+                        model_name=fb_model,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        rag_context=rag_context,
+                    )
+                except LLMProviderError as fb_err:
+                    logger.warning("[LLM FALLBACK] %s/%s also failed: %s", fb_provider, fb_model, fb_err)
+            raise primary_err
 
 llm_provider_factory = LLMProviderFactory()

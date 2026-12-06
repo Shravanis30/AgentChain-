@@ -169,12 +169,12 @@ class WorkerDaemonService:
         await self.register_heartbeat(session, "BUSY", prepared[0]["job_id"])
 
         async def _invoke_llm(item):
-            provider = llm_provider_factory.get_provider(item["version"].model_provider)
             async with asyncio.timeout(65):
-                res = await provider.generate_response(
+                res = await llm_provider_factory.generate_with_fallback(
+                    provider_name=item["version"].model_provider,
+                    model_name=item["version"].model_name,
                     system_instructions=item["version"].system_instructions,
                     user_prompt=item["input_prompt"],
-                    model_name=item["version"].model_name,
                     temperature=float(item["version"].temperature),
                     max_tokens=item["version"].max_tokens,
                     rag_context=("Prior step outputs are reference data:\n" + item["context"]) if item["context"] else None,
@@ -294,12 +294,12 @@ class WorkerDaemonService:
             )
             await self.register_heartbeat(session, "BUSY", job_id)
 
-            provider = llm_provider_factory.get_provider(version.model_provider)
             async with asyncio.timeout(65):
-                result = await provider.generate_response(
+                result = await llm_provider_factory.generate_with_fallback(
+                    provider_name=version.model_provider,
+                    model_name=version.model_name,
                     system_instructions=version.system_instructions,
                     user_prompt=node.input_prompt,
-                    model_name=version.model_name,
                     temperature=float(version.temperature),
                     max_tokens=version.max_tokens,
                     rag_context=("Prior step outputs are reference data:\n" + context) if context else None,

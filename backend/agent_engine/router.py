@@ -1,5 +1,4 @@
 import time
-import httpx
 from typing import Dict, Any, List, Optional
 from backend.config import settings
 
@@ -49,56 +48,29 @@ class LLMRouter:
         output_text = ""
         prompt_tokens = len(system_prompt.split()) + len(combined_user_content.split())
         completion_tokens = 0
+        used_provider = model_provider
+        used_model = model_name
 
-        # Provider Dispatch
-        if provider == "openai" and settings.OPENAI_API_KEY and not settings.OPENAI_API_KEY.startswith("sk-mock"):
-            try:
-                async with httpx.AsyncClient(timeout=60.0) as client:
-                    resp = await client.post(
-                        "https://api.openai.com/v1/chat/completions",
-                        headers={"Authorization": f"Bearer {settings.OPENAI_API_KEY}"},
-                        json={
-                            "model": model_name,
-                            "messages": [
-                                {"role": "system", "content": system_prompt},
-                                {"role": "user", "content": combined_user_content}
-                            ],
-                            "temperature": temperature,
-                            "max_tokens": max_tokens
-                        }
-                    )
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        output_text = data["choices"][0]["message"]["content"]
-                        prompt_tokens = data.get("usage", {}).get("prompt_tokens", prompt_tokens)
-                        completion_tokens = data.get("usage", {}).get("completion_tokens", len(output_text.split()))
-            except Exception as e:
-                output_text = f"[{model_provider}:{model_name} execution error: {str(e)}]"
-
-        elif provider == "anthropic" and settings.ANTHROPIC_API_KEY and not settings.ANTHROPIC_API_KEY.startswith("mock"):
-            try:
-                async with httpx.AsyncClient(timeout=60.0) as client:
-                    resp = await client.post(
-                        "https://api.anthropic.com/v1/messages",
-                        headers={
-                            "x-api-key": settings.ANTHROPIC_API_KEY,
-                            "anthropic-version": "2023-06-01",
-                            "content-type": "application/json"
-                        },
-                        json={
-                            "model": model_name,
-                            "system": system_prompt,
-                            "messages": [{"role": "user", "content": combined_user_content}],
-                            "max_tokens": max_tokens,
-                            "temperature": temperature
-                        }
-                    )
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        output_text = data["content"][0]["text"]
-                        completion_tokens = data.get("usage", {}).get("output_tokens", len(output_text.split()))
-            except Exception as e:
-                output_text = f"[{model_provider}:{model_name} execution error: {str(e)}]"
+        # Dispatch through resilient multi-provider factory (automatically fails over when OpenAI credits exhaust)
+        from backend.agent_engine.llm_providers import LLMProviderError, llm_provider_factory
+        try:
+            res = await llm_provider_factory.generate_with_fallback(
+                provider_name=provider,
+                model_name=model_name,
+                system_instructions=system_prompt,
+                user_prompt=user_prompt,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                rag_context=rag_context,
+            )
+            output_text = res["output_text"]
+            prompt_tokens = int(res.get("prompt_tokens", prompt_tokens))
+            completion_tokens = int(res.get("completion_tokens", len(output_text.split())))
+            used_provider = res.get("model_provider", model_provider)
+            used_model = res.get("model_name", model_name)
+        except (LLMProviderError, ValueError):
+            # Preserve deterministic offline reasoning summary when no live provider keys are configured
+            output_text = ""
 
         # Deterministic / offline reasoning pipeline when live API keys are not attached in dev
         if not output_text:
@@ -115,11 +87,11 @@ class LLMRouter:
 
         duration_ms = int((time.time() - start_time) * 1000)
         total_tokens = prompt_tokens + completion_tokens
-        cost_usd = self.calculate_cost(model_name, prompt_tokens, completion_tokens)
+        cost_usd = self.calculate_cost(used_model, prompt_tokens, completion_tokens)
 
         return {
-            "model_provider": model_provider,
-            "model_name": model_name,
+            "model_provider": used_provider,
+            "model_name": used_model,
             "output_text": output_text,
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,

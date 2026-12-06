@@ -253,9 +253,8 @@ async def deploy_from_github(
         db.add(agent)
         await db.flush()
 
-        from backend.config import settings
-        default_provider = "openai" if getattr(settings, "OPENAI_API_KEY", "") else "local"
-        default_model = "gpt-4o" if default_provider == "openai" else getattr(settings, "OLLAMA_MODEL", "qwen2.5:1.5b")
+        from backend.agent_engine.llm_providers import llm_provider_factory
+        default_provider, default_model = llm_provider_factory.resolve_default_provider_and_model()
 
         version = AgentVersion(
             id=str(uuid.uuid4()),
@@ -293,9 +292,8 @@ async def deploy_from_github(
         v_res = await db.execute(version_stmt)
         version = v_res.scalar_one_or_none()
         if not version:
-            from backend.config import settings
-            default_provider = "openai" if getattr(settings, "OPENAI_API_KEY", "") else "local"
-            default_model = "gpt-4o" if default_provider == "openai" else getattr(settings, "OLLAMA_MODEL", "qwen2.5:1.5b")
+            from backend.agent_engine.llm_providers import llm_provider_factory
+            default_provider, default_model = llm_provider_factory.resolve_default_provider_and_model()
             version = AgentVersion(
                 id=str(uuid.uuid4()),
                 agent_id=agent.id,

@@ -48,3 +48,62 @@ def test_openai_token_cost_calculation():
     # 1000 prompt tokens ($0.0025) + 1000 completion tokens ($0.0100) = $0.0125
     cost = provider.calculate_cost_usdc(model_name="gpt-4o", prompt_tokens=1000, completion_tokens=1000)
     assert cost == 0.0125
+
+
+@pytest.mark.asyncio
+async def test_groq_provider_works_with_openai_compatible_endpoint(monkeypatch):
+    from backend.agent_engine.llm_providers import GroqProvider
+
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_live_test_123")
+    seen_urls = []
+
+    def handler(request: httpx.Request):
+        seen_urls.append(str(request.url))
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": "Groq response ok"}}],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 8},
+        })
+
+    orig_client_cls = httpx.AsyncClient
+    async_client = orig_client_cls(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: async_client)
+
+    res = await GroqProvider().generate_response("Sys", "Hello", "llama-3.3-70b-versatile")
+    assert seen_urls == ["https://api.groq.com/openai/v1/chat/completions"]
+    assert res["output_text"] == "Groq response ok"
+    assert res["model_provider"] == "groq"
+
+
+@pytest.mark.asyncio
+async def test_generate_with_fallback_switches_to_groq_when_openai_exhausted(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-live-exhausted")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk-live-backup")
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    def handler(request: httpx.Request):
+        if "api.openai.com" in str(request.url):
+            return httpx.Response(429, json={"error": {"code": "insufficient_quota"}})
+        if "api.groq.com" in str(request.url):
+            return httpx.Response(200, json={
+                "choices": [{"message": {"content": "Recovered via Groq"}}],
+                "usage": {"prompt_tokens": 20, "completion_tokens": 10},
+            })
+        return httpx.Response(500)
+
+    orig_client_cls = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: orig_client_cls(transport=httpx.MockTransport(handler)),
+    )
+
+    res = await llm_provider_factory.generate_with_fallback(
+        provider_name="openai",
+        model_name="gpt-4o",
+        system_instructions="Sys",
+        user_prompt="Prompt",
+    )
+    assert res["output_text"] == "Recovered via Groq"
+    assert res["model_provider"] == "groq"
