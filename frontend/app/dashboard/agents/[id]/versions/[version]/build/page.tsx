@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { motion } from 'framer-motion';
 import { Terminal, ShieldAlert, CheckCircle2, Clock, Cpu, ArrowLeft, RefreshCw, GitBranch } from 'lucide-react';
-import { api } from '@/lib/api-client';
+import { api, WS_BASE_URL } from '@/lib/api-client';
 
 export default function BuildLogPage() {
   const params = useParams();
@@ -20,7 +20,7 @@ export default function BuildLogPage() {
     fetchBuildStatus();
 
     // Setup WebSocket live build log streaming
-    const wsUrl = `ws://localhost:8000/api/v1/ws/builds/${versionId}`;
+    const wsUrl = `${WS_BASE_URL}/api/v1/ws/builds/${versionId}`;
     let socket: WebSocket | null = null;
 
     try {

@@ -104,9 +104,9 @@ async def build_log_websocket(websocket: WebSocket, version_id: str):
 
         while True:
             async with AsyncSessionLocal() as session:
-                stmt = select(AgentBuild).where(AgentBuild.agent_version_id == version_id).order_by(AgentBuild.built_at.desc())
+                stmt = select(AgentBuild).where(AgentBuild.agent_version_id == version_id).order_by(AgentBuild.built_at.desc()).limit(1)
                 res = await session.execute(stmt)
-                build = res.scalar_one_or_none()
+                build = res.scalars().first()
 
                 if build and build.build_log != last_log:
                     last_log = build.build_log
@@ -121,7 +121,7 @@ async def build_log_websocket(websocket: WebSocket, version_id: str):
 
                 elif not build and not sent_queued:
                     # Check if a BuildJob is pending
-                    stmt_job = select(BuildJob).where(BuildJob.agent_version_id == version_id).order_by(BuildJob.created_at.desc())
+                    stmt_job = select(BuildJob).where(BuildJob.agent_version_id == version_id).order_by(BuildJob.created_at.desc()).limit(1)
                     res_job = await session.execute(stmt_job)
                     job = res_job.scalar_one_or_none()
                     if job:

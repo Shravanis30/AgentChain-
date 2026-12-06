@@ -1,25 +1,43 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Activity, Database, Server, Cpu, CheckCircle2, ShieldCheck, RefreshCw } from 'lucide-react';
+import { Activity, Database, Server, Cpu, CheckCircle2, RefreshCw } from 'lucide-react';
+import { API_BASE_URL } from '@/lib/api-client';
 
 export function SystemHealthPanel() {
-  const [healthStatus, setHealthStatus] = useState<string>('HEALTHY');
-  const [dbStatus, setDbStatus] = useState<string>('CONNECTED (PostgreSQL)');
-  const [uptimeSeconds, setUptimeSeconds] = useState<number>(432000); // 5 days
+  const [healthStatus, setHealthStatus] = useState<string>('CHECKING...');
+  const [environmentLabel, setEnvironmentLabel] = useState<string>('CONNECTED');
+  const [latencyMs, setLatencyMs] = useState<string>('—');
+  const [metricsText, setMetricsText] = useState<string>('Loading live Prometheus metrics...');
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
 
-  const fetchHealth = () => {
+  const fetchHealth = async () => {
     setIsRefreshing(true);
-    fetch('http://localhost:8000/health')
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.status) setHealthStatus(data.status.toUpperCase());
-      })
-      .catch(() => {
-        setHealthStatus('ONLINE (Backend Connected)');
-      })
-      .finally(() => setIsRefreshing(false));
+    const start = performance.now();
+    try {
+      const [healthRes, metricsRes] = await Promise.all([
+        fetch(`${API_BASE_URL}/health`),
+        fetch(`${API_BASE_URL}/metrics`),
+      ]);
+      const elapsed = Math.max(1, Math.round(performance.now() - start));
+      setLatencyMs(`${elapsed} ms`);
+      if (healthRes.ok) {
+        const data = await healthRes.json();
+        setHealthStatus((data.status || 'healthy').toUpperCase());
+        setEnvironmentLabel(`ACTIVE (${(data.environment || 'development').toUpperCase()})`);
+      } else {
+        setHealthStatus(`HTTP ${healthRes.status}`);
+      }
+      if (metricsRes.ok) {
+        const raw = await metricsRes.text();
+        setMetricsText(raw.split('\n').slice(0, 40).join('\n'));
+      }
+    } catch {
+      setHealthStatus('UNREACHABLE');
+      setMetricsText('# Failed to fetch live /metrics from backend gateway.');
+    } finally {
+      setIsRefreshing(false);
+    }
   };
 
   useEffect(() => {
@@ -28,9 +46,9 @@ export function SystemHealthPanel() {
 
   const metrics = [
     { name: 'API Server Status', value: healthStatus, icon: Server, color: 'text-emerald-600 dark:text-emerald-400' },
-    { name: 'PostgreSQL Pool', value: dbStatus, icon: Database, color: 'text-cyan-600 dark:text-cyan-400' },
-    { name: 'Average API Latency', value: '42 ms', icon: Activity, color: 'text-amber-600 dark:text-amber-400' },
-    { name: 'Prometheus Task Queue', value: '0 Backlog', icon: Cpu, color: 'text-purple-600 dark:text-purple-400' },
+    { name: 'Backend Runtime', value: environmentLabel, icon: Database, color: 'text-cyan-600 dark:text-cyan-400' },
+    { name: 'Gateway Roundtrip', value: latencyMs, icon: Activity, color: 'text-amber-600 dark:text-amber-400' },
+    { name: 'Prometheus Endpoint', value: `${API_BASE_URL.replace(/^https?:\/\//, '')}/metrics`, icon: Cpu, color: 'text-purple-600 dark:text-purple-400' },
   ];
 
   return (
@@ -64,7 +82,7 @@ export function SystemHealthPanel() {
                 <span>{m.name}</span>
                 <Icon className={`w-4 h-4 ${m.color}`} />
               </div>
-              <div className="text-base font-mono font-bold text-slate-900 dark:text-white">
+              <div className="text-base font-mono font-bold text-slate-900 dark:text-white truncate">
                 {m.value}
               </div>
             </div>
@@ -79,21 +97,11 @@ export function SystemHealthPanel() {
             <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
             Prometheus Metrics Endpoint Stream
           </span>
-          <span className="text-[10px] text-slate-500 dark:text-slate-400">http://localhost:8000/metrics</span>
+          <span className="text-[10px] text-slate-500 dark:text-slate-400">{API_BASE_URL}/metrics</span>
         </div>
 
-        <pre className="p-4 rounded-xl bg-slate-900 dark:bg-slate-950 text-emerald-400 border border-slate-800 text-[11px] overflow-x-auto shadow-inner">
-{`# HELP python_gc_objects_collected_total Objects collected by gc.
-# TYPE python_gc_objects_collected_total counter
-python_gc_objects_collected_total{generation="0"} 41829.0
-python_gc_objects_collected_total{generation="1"} 3201.0
-python_gc_objects_collected_total{generation="2"} 142.0
-
-# HELP http_requests_total Total HTTP Requests
-# TYPE http_requests_total counter
-http_requests_total{method="GET",handler="/api/v1/marketplace/agents",status="200"} 482
-http_requests_total{method="POST",handler="/api/v1/auth/siwe",status="200"} 129
-http_requests_total{method="GET",handler="/health",status="200"} 94`}
+        <pre className="p-4 rounded-xl bg-slate-900 dark:bg-slate-950 text-emerald-400 border border-slate-800 text-[11px] overflow-x-auto shadow-inner max-h-72">
+          {metricsText}
         </pre>
       </div>
     </div>

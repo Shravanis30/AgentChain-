@@ -7,7 +7,7 @@ from eth_utils import keccak
 from fastapi import HTTPException, status
 
 from backend.config import settings
-from backend.db.models import Escrow, Task, AuditLog, utc_now
+from backend.db.models import AgentVersion, Escrow, Task, AuditLog, utc_now
 from backend.blockchain.transaction_service import transaction_service
 
 logger = logging.getLogger("agentchain.blockchain.oracle")
@@ -64,11 +64,20 @@ class SettlementOracleService:
                 detail=f"Escrow is in invalid state '{escrow.status}' for settlement."
             )
 
-        # 2. Generate Proof of Task Hash
+        # 2. Resolve Agent ID & Version and generate Proof of Task Hash
+        task = await session.get(Task, task_id)
+        agent_id_val = "agent-001"
+        agent_version_val = "1.0.0"
+        if task and task.agent_version_id:
+            ver = await session.get(AgentVersion, task.agent_version_id)
+            if ver:
+                agent_id_val = ver.agent_id
+                agent_version_val = ver.version
+
         proof_hash = self.generate_proof_of_task_hash(
             task_id=task_id,
-            agent_id="agent-001",
-            agent_version="1.0.0",
+            agent_id=agent_id_val,
+            agent_version=agent_version_val,
             execution_result=execution_result,
             result_digest=result_digest
         )

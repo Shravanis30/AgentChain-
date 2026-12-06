@@ -1,4 +1,5 @@
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+export const WS_BASE_URL = API_BASE_URL.replace(/^http/, 'ws');
 
 export interface EscrowHistoryEntry {
   id: string;
@@ -8,10 +9,53 @@ export interface EscrowHistoryEntry {
   status: string;
   chain_id: number;
   amount_usdc: number;
+  escrow_identifier?: string | null;
+  proof_of_task_hash?: string | null;
   deposit_tx_hash?: string | null;
   settlement_tx_hash?: string | null;
   refund_tx_hash?: string | null;
   created_at: string;
+}
+
+export interface AgentSubscriptionStatus {
+  agent_id: string;
+  has_active_subscription: boolean;
+  source?: string | null;
+  hired_at?: string | null;
+  expires_at?: string | null;
+  remaining_seconds: number;
+  locked_escrows: Array<{
+    id: string;
+    task_id: string;
+    title: string;
+    status: string;
+    amount_usdc: number;
+    deposit_tx_hash?: string | null;
+    created_at?: string | null;
+  }>;
+}
+
+export interface FinancialSummary {
+  user_id: string;
+  available_balance_usdc: number;
+  spending_balance_usdc?: number;
+  currency: string;
+  recent_entries: Array<{
+    id: string;
+    type: string;
+    amount: number;
+    balance_after: number;
+    description: string;
+    created_at: string;
+  }>;
+  withdrawals: Array<{
+    id: string;
+    destination_wallet: string;
+    amount_usdc: number;
+    status: string;
+    tx_hash?: string | null;
+    created_at?: string;
+  }>;
 }
 
 export interface TaskEscrow {
@@ -69,6 +113,9 @@ export interface AgentItem {
   model_provider?: string;
   model_name?: string;
   system_instructions?: string;
+  owner_id?: string;
+  owner_name?: string;
+  owner_address?: string;
   created_at?: string;
 }
 
@@ -162,6 +209,18 @@ export const api = {
   updateProfile: async (payload: { full_name: string }): Promise<UserProfile> => {
     return apiFetch<UserProfile>('/api/v1/auth/me', {
       method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  linkWallet: async (payload: {
+    wallet_address: string;
+    message: string;
+    signature: string;
+    chain_id: number;
+  }): Promise<{ status: string; message: string; wallet: { id: string; address: string; chain_id: number; is_primary: boolean } }> => {
+    return apiFetch('/api/v1/auth/wallets/link', {
+      method: 'POST',
       body: JSON.stringify(payload),
     });
   },
@@ -422,6 +481,12 @@ export const api = {
     });
   },
 
+  submitAgentForReview: async (agentId: string) => {
+    return apiFetch<{ status: string; agent_id: string; new_status: string }>(`/api/v1/agents/${agentId}/submit`, {
+      method: 'POST',
+    });
+  },
+
   updateAgentPermissions: async (agentId: string, toolPermissions: any[]) => {
     return apiFetch<any>(`/api/v1/agents/${agentId}/permissions`, {
       method: 'PATCH',
@@ -437,6 +502,8 @@ export const api = {
     user_prompt: string;
     budget_usdc: number;
     agent_version_id?: string;
+    agent_version_ids?: string[];
+    charge_wallet?: boolean;
     project_id?: string;
     workflow_mode?: 'sequential' | 'single' | 'parallel' | 'fork_join';
   }) => {
@@ -447,6 +514,7 @@ export const api = {
       current_status: string;
       workflow_id?: string;
       total_nodes?: number;
+      budget_usdc?: number;
       final_output?: string;
       proof_of_task_hash?: string;
     }>('/api/v1/tasks/submit', {
@@ -455,14 +523,54 @@ export const api = {
     });
   },
 
+  topupWallet: async (amount_usdc: number = 25.0) =>
+    apiFetch<{ status: string; spending_balance_usdc: number; credited_usdc: number }>(
+      '/api/v1/financial/topup',
+      { method: 'POST', body: JSON.stringify({ amount_usdc }) }
+    ),
+
   listEscrowHistory: async () => apiFetch<EscrowHistoryEntry[]>('/api/v1/financial/escrows'),
 
-  listTasks: async () => apiFetch<Array<{
+  getFinancialSummary: async () => apiFetch<FinancialSummary>('/api/v1/financial/summary'),
+
+  getAgentSubscription: async (agentId: string) =>
+    apiFetch<AgentSubscriptionStatus>(`/api/v1/agents/${encodeURIComponent(agentId)}/subscription`),
+
+  releaseEscrow: async (escrowId: string) =>
+    apiFetch<{ status: string; escrow_id: string; new_status: string; tx_hash?: string | null; proof_hash?: string | null }>(
+      `/api/v1/financial/escrows/${encodeURIComponent(escrowId)}/release`,
+      { method: 'POST' }
+    ),
+
+  requestWithdrawal: async (destination_wallet: string, amount_usdc: number) =>
+    apiFetch<{ withdrawal_id?: string; status: string }>('/api/v1/financial/withdraw', {
+      method: 'POST',
+      body: JSON.stringify({ destination_wallet, amount_usdc }),
+    }),
+
+  raiseEscrowDispute: async (escrowId: string, reason: string, tx_hash?: string) =>
+    apiFetch<{ status: string; escrow_id: string; new_status: string }>(
+      `/api/v1/financial/escrows/${encodeURIComponent(escrowId)}/dispute`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason, tx_hash: tx_hash || null }),
+      }
+    ),
+
+  listTasks: async (agentId?: string) => apiFetch<Array<{
     id: string;
     title: string;
+    user_prompt?: string;
     status: string;
     steps_count: number;
-  }>>('/api/v1/tasks/my'),
+    budget_usdc?: number;
+    agent_version_id?: string | null;
+    proof_of_task_hash?: string | null;
+    final_output?: string | null;
+    error_message?: string | null;
+    created_at?: string;
+    completed_at?: string | null;
+  }>>(agentId ? `/api/v1/tasks/my?agent_id=${encodeURIComponent(agentId)}` : '/api/v1/tasks/my'),
 
   cancelTask: async (taskId: string) => apiFetch<{ new_status: string }>(
     `/api/v1/tasks/${encodeURIComponent(taskId)}/cancel`, { method: 'POST' }
@@ -486,6 +594,10 @@ export const api = {
         domain: string;
         title: string;
         status: string;
+        agent_id?: string | null;
+        agent_name?: string | null;
+        owner_name?: string | null;
+        cost_usdc?: number;
         output_result?: string;
         tokens_used?: number;
       }>;
@@ -498,11 +610,39 @@ export const api = {
     return apiFetch<AdminUser[]>('/api/v1/admin/users');
   },
 
+  deleteAdminUser: async (userId: string): Promise<{ status: string; deleted_user_id: string }> => {
+    return apiFetch<{ status: string; deleted_user_id: string }>(
+      `/api/v1/admin/users/${encodeURIComponent(userId)}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  getAdminAgents: async (): Promise<AdminAgent[]> => {
+    return apiFetch<AdminAgent[]>('/api/v1/admin/agents');
+  },
+
+  deleteAdminAgent: async (agentId: string): Promise<{ status: string; deleted_agent_id: string }> => {
+    return apiFetch<{ status: string; deleted_agent_id: string }>(
+      `/api/v1/admin/agents/${encodeURIComponent(agentId)}`,
+      { method: 'DELETE' }
+    );
+  },
+
   updateAdminUserStatus: async (userId: string, isActive: boolean): Promise<{ status: string; user_id: string; is_active: boolean }> => {
     return apiFetch<{ status: string; user_id: string; is_active: boolean }>(`/api/v1/admin/users/${userId}/status`, {
       method: 'POST',
       body: JSON.stringify({ is_active: isActive }),
     });
+  },
+
+  updateAdminUserName: async (userId: string, fullName: string): Promise<{ status: string; user_id: string; full_name: string }> => {
+    return apiFetch<{ status: string; user_id: string; full_name: string }>(
+      `/api/v1/admin/users/${encodeURIComponent(userId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ full_name: fullName }),
+      }
+    );
   },
 
   getAdminStats: async (): Promise<AdminStats> => {
@@ -520,7 +660,36 @@ export const api = {
   getAdminDisputes: async (): Promise<AdminDispute[]> => {
     return apiFetch<AdminDispute[]>('/api/v1/admin/disputes');
   },
+
+  resolveAdminDispute: async (escrowId: string, action: 'REFUND_BUYER' | 'RELEASE_TO_OWNER') => {
+    return apiFetch<{ status: string; escrow_id: string; new_status: string }>(
+      `/api/v1/admin/disputes/${encodeURIComponent(escrowId)}/resolve`,
+      { method: 'POST', body: JSON.stringify({ action }) }
+    );
+  },
+
+  flagAdminWorkspace: async (workspaceId: string) => {
+    return apiFetch<{ status: string; workspace_id: string; new_status: string }>(
+      `/api/v1/admin/workspaces/${encodeURIComponent(workspaceId)}/flag`,
+      { method: 'POST' }
+    );
+  },
 };
+
+export interface AdminAgent {
+  id: string;
+  name: string;
+  slug: string;
+  category: string;
+  status: string;
+  owner_id: string;
+  owner_name?: string;
+  owner_wallet?: string | null;
+  price_per_call_usdc: number;
+  pricing_model: string;
+  latest_version?: string;
+  created_at?: string | null;
+}
 
 export interface AdminUser {
   id: string;

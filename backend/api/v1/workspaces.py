@@ -107,6 +107,12 @@ async def create_workspace(
             detail=f"Agent with ID '{payload.agent_id}' not found."
         )
 
+    if agent.owner_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only deploy workspaces for agents you own."
+        )
+
     ws_id = str(uuid.uuid4())
     tier = payload.resource_tier.upper()
     tier_info = TIER_RESOURCE_LIMITS.get(tier, TIER_RESOURCE_LIMITS["MEDIUM"])
@@ -117,9 +123,9 @@ async def create_workspace(
         build_stmt = select(AgentBuild).where(
             AgentBuild.agent_version_id == agent.current_version_id,
             AgentBuild.status == "SUCCEEDED"
-        ).order_by(AgentBuild.built_at.desc())
+        ).order_by(AgentBuild.built_at.desc()).limit(1)
         build_res = await db.execute(build_stmt)
-        agent_build = build_res.scalar_one_or_none()
+        agent_build = build_res.scalars().first()
         if agent_build and agent_build.image_digest:
             runtime_image_tag = agent_build.image_digest.split("@")[0]
 
@@ -129,9 +135,9 @@ async def create_workspace(
         job_stmt = select(BuildJob).where(
             BuildJob.agent_version_id == agent.current_version_id,
             BuildJob.status.in_(["QUEUED", "BUILDING"])
-        )
+        ).limit(1)
         job_res = await db.execute(job_stmt)
-        has_active_build = job_res.scalar_one_or_none() is not None
+        has_active_build = job_res.scalars().first() is not None
 
     # 2. Record initial DB state
     initial_status = "PROVISIONING" if has_active_build else "PROVISIONING"
@@ -225,13 +231,17 @@ async def deploy_from_github(
         db.add(agent)
         await db.flush()
 
+        from backend.config import settings
+        default_provider = "openai" if getattr(settings, "OPENAI_API_KEY", "") else "local"
+        default_model = "gpt-4o" if default_provider == "openai" else getattr(settings, "OLLAMA_MODEL", "qwen2.5:1.5b")
+
         version = AgentVersion(
             id=str(uuid.uuid4()),
             agent_id=agent.id,
             version="v1.0.0",
             system_instructions=f"Autonomous worker executing workload for {payload.repo_full_name}",
-            model_provider="openai",
-            model_name="gpt-4o",
+            model_provider=default_provider,
+            model_name=default_model,
             temperature=0.7,
             max_tokens=4096,
             source_type="REPO_BACKED",
@@ -251,13 +261,16 @@ async def deploy_from_github(
         v_res = await db.execute(version_stmt)
         version = v_res.scalar_one_or_none()
         if not version:
+            from backend.config import settings
+            default_provider = "openai" if getattr(settings, "OPENAI_API_KEY", "") else "local"
+            default_model = "gpt-4o" if default_provider == "openai" else getattr(settings, "OLLAMA_MODEL", "qwen2.5:1.5b")
             version = AgentVersion(
                 id=str(uuid.uuid4()),
                 agent_id=agent.id,
                 version=f"v1.{int(uuid.uuid4().int % 1000)}.0",
                 system_instructions=f"Autonomous worker for {payload.repo_full_name}",
-                model_provider="openai",
-                model_name="gpt-4o",
+                model_provider=default_provider,
+                model_name=default_model,
                 source_type="REPO_BACKED",
                 source_repo=payload.repo_full_name,
                 source_ref=payload.branch or "main"

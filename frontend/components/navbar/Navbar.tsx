@@ -29,7 +29,8 @@ export function Navbar() {
   const { isAuthenticated, roles, user, logout } = useAuth();
 
   const isAdmin = isAuthenticated && (roles.includes('ADMIN') || roles.includes('SUPER_ADMIN') || roles.includes('admin'));
-  const isDashboardOrAdmin = pathname?.startsWith('/dashboard') || pathname?.startsWith('/admin');
+  const isDedicatedAgentChat = Boolean(pathname?.startsWith('/agents/') && pathname?.endsWith('/chat'));
+  const isDashboardOrAdmin = pathname?.startsWith('/dashboard') || pathname?.startsWith('/admin') || isDedicatedAgentChat;
 
   useEffect(() => {
     setMounted(true);
@@ -50,97 +51,9 @@ export function Navbar() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Minimal Header for Dashboard & Admin Consoles
+  // Dashboard and Admin render their own unified PortalShell sidebar & top utility header
   if (isDashboardOrAdmin) {
-    return (
-      <header
-        className={`fixed top-0 left-0 right-0 z-50 transition-all duration-300 ${
-          scrolled || true
-            ? 'bg-white/90 dark:bg-slate-950/85 backdrop-blur-md border-b border-slate-200 dark:border-slate-800/80 shadow-md shadow-slate-900/5 dark:shadow-cyan-950/10'
-            : 'bg-transparent py-1 sm:py-2'
-        }`}
-      >
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between h-16">
-            {/* Brand Logo & Home Navigation */}
-            <div className="flex items-center space-x-3">
-              <Link href="/" className="flex items-center space-x-2.5 group min-h-[44px] shrink-0" title="Return to Home Landing Page">
-                <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-tr from-cyan-500 via-blue-600 to-purple-600 p-[1px] shadow-lg shadow-cyan-500/20 group-hover:shadow-cyan-500/40 transition-all duration-300">
-                  <div className="w-full h-full bg-white dark:bg-slate-950 rounded-[11px] flex items-center justify-center">
-                    <Home className="w-4 h-4 sm:w-5 sm:h-5 text-cyan-600 dark:text-cyan-400 group-hover:scale-110 transition-transform duration-300" />
-                  </div>
-                </div>
-                <div className="flex flex-col">
-                  <span className="font-bold text-base sm:text-lg tracking-tight text-slate-900 dark:text-white flex items-center gap-1">
-                    Agent<span className="text-cyan-600 dark:text-cyan-400">Chain</span>
-                  </span>
-                  <span className="text-[9px] text-cyan-600 dark:text-cyan-400 font-mono flex items-center gap-0.5 group-hover:underline">
-                    <ArrowLeft className="w-2.5 h-2.5" /> Back to Home
-                  </span>
-                </div>
-              </Link>
-
-              {/* Sub-Context Badge (Dashboard vs Admin) */}
-              <div className="hidden xs:flex items-center space-x-2 pl-3 border-l border-slate-200 dark:border-slate-800">
-                {pathname?.startsWith('/admin') ? (
-                  <span className="px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/30">
-                    ADMIN CONSOLE
-                  </span>
-                ) : (
-                  <span className="px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/30">
-                    USER DASHBOARD
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {/* Minimal Right Action Bar: Theme Switcher & Wallet */}
-            <div className="flex items-center space-x-2 sm:space-x-3">
-              {isAdmin && pathname?.startsWith('/dashboard') && (
-                <Link
-                  href="/admin"
-                  className="hidden sm:flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/30 font-mono text-xs font-bold hover:bg-amber-500/20 transition-colors min-h-[44px]"
-                >
-                  <span>Admin Console</span>
-                </Link>
-              )}
-              {isAdmin && pathname?.startsWith('/admin') && (
-                <Link
-                  href="/dashboard"
-                  className="hidden sm:flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/30 font-mono text-xs font-bold hover:bg-cyan-500/20 transition-colors min-h-[44px]"
-                >
-                  <span>Dashboard</span>
-                </Link>
-              )}
-
-              {mounted && (
-                <button
-                  onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-                  className="hidden sm:flex p-2.5 rounded-lg bg-slate-100 dark:bg-slate-800/60 hover:bg-slate-200 dark:hover:bg-slate-700/60 text-slate-700 dark:text-slate-400 hover:text-cyan-600 dark:hover:text-cyan-400 transition-all border border-slate-200 dark:border-slate-700/50 shadow-sm min-h-[44px] min-w-[44px] items-center justify-center"
-                  aria-label="Toggle Dark/Light Mode"
-                >
-                  {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-700" />}
-                </button>
-              )}
-
-              <ConnectButton />
-
-              {/* Logout Button */}
-              {isAuthenticated && (
-                <button
-                  onClick={logout}
-                  className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-rose-500/10 text-rose-500 border border-rose-500/30 font-mono text-xs font-bold hover:bg-rose-500/20 transition-colors min-h-[44px]"
-                  title="Logout"
-                >
-                  <LogOut className="w-4 h-4" />
-                  <span className="hidden sm:inline">Logout</span>
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      </header>
-    );
+    return null;
   }
 
   const primaryNavLinks = [

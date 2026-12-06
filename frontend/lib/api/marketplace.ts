@@ -14,6 +14,8 @@ export interface MarketplaceAgent {
   current_version: string;
   model_provider: string;
   model_name: string;
+  owner_id?: string;
+  owner_name?: string;
   owner_address?: string;
   published_at: string;
 }
@@ -36,7 +38,9 @@ export interface MarketplaceAgentDetail extends MarketplaceAgent {
     shell: boolean;
   }>;
   system_instructions?: string;
-  owner_address: string;
+  owner_id?: string;
+  owner_name?: string;
+  owner_address?: string;
 }
 
 export interface MarketplaceFilterParams {

@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useAccount, usePublicClient, useSignMessage, useSwitchChain, useWriteContract } from 'wagmi';
 import { useConnectModal } from '@rainbow-me/rainbowkit';
+import { SiweMessage } from 'siwe';
 import { api, TaskEscrow } from '@/lib/api-client';
 import { MarketplaceAgentDetail } from '@/lib/api/marketplace';
 import { useINR, formatINR, formatUSDC } from '@/lib/currency';
@@ -44,6 +45,7 @@ interface HireAgentModalProps {
   agent: MarketplaceAgentDetail | null;
   isOpen: boolean;
   onClose: () => void;
+  onSubscribed?: () => void;
 }
 
 function escrowError(error: unknown, fallback: string) {
@@ -56,10 +58,11 @@ function escrowError(error: unknown, fallback: string) {
     : error.message;
 }
 
-export function HireAgentModal({ agent, isOpen, onClose }: HireAgentModalProps) {
+export function HireAgentModal({ agent, isOpen, onClose, onSubscribed }: HireAgentModalProps) {
   const { isConnected, address, chainId, connector } = useAccount();
-  const { isAuthenticated, user, isLoading: isVerifyingWallet, loginWithSIWE } = useAuth();
+  const { isAuthenticated, user, isLoading: isVerifyingWallet, loginWithSIWE, refreshUser } = useAuth();
   const { signMessageAsync } = useSignMessage();
+  const [isLinkingWallet, setIsLinkingWallet] = useState<boolean>(false);
   const publicClient = usePublicClient({ chainId: settlementChain.id });
   const { switchChainAsync, isPending: isSwitchingChain } = useSwitchChain();
   const { openConnectModal } = useConnectModal();
@@ -203,6 +206,7 @@ export function HireAgentModal({ agent, isOpen, onClose }: HireAgentModalProps) 
       if (receipt.status !== 'success') throw new Error('Escrow funding reverted.');
       setEscrowStep('locked');
       setTaskStatus('QUEUED');
+      onSubscribed?.();
     } catch (error) {
       setErrorMsg(escrowError(error, 'Escrow funding failed.'));
       setEscrowStep('approved');
@@ -402,9 +406,44 @@ export function HireAgentModal({ agent, isOpen, onClose }: HireAgentModalProps) 
                     {isSwitchingChain ? 'Switching network…' : `Switch to ${settlementChain.name}`}
                   </button>
                 ) : !linkedWallet ? (
-                  <span role="status" className="text-sm text-slate-600 dark:text-slate-300">
-                    Connect a wallet linked to this account to hire the agent.
-                  </span>
+                  <button
+                    type="button"
+                    disabled={isLinkingWallet}
+                    onClick={async () => {
+                      if (!address) return;
+                      setErrorMsg(null);
+                      setIsLinkingWallet(true);
+                      try {
+                        const { nonce } = await api.getSIWENonce(address);
+                        const domain = typeof window !== 'undefined' ? window.location.host : 'localhost:3001';
+                        const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3001';
+                        const siweMessage = new SiweMessage({
+                          domain,
+                          address,
+                          statement: 'Link this Ethereum wallet to your AgentChain account.',
+                          uri: origin,
+                          version: '1',
+                          chainId: settlementChain.id,
+                          nonce,
+                        }).prepareMessage();
+                        const signature = await signMessageAsync({ message: siweMessage });
+                        await api.linkWallet({
+                          wallet_address: address,
+                          message: siweMessage,
+                          signature,
+                          chain_id: settlementChain.id,
+                        });
+                        await refreshUser();
+                      } catch (error) {
+                        setErrorMsg(error instanceof Error ? error.message : 'Wallet linking failed.');
+                      } finally {
+                        setIsLinkingWallet(false);
+                      }
+                    }}
+                    className="px-5 py-2.5 rounded-xl bg-cyan-700 hover:bg-cyan-600 text-white font-mono text-xs font-bold disabled:opacity-50"
+                  >
+                    {isLinkingWallet ? 'Linking wallet…' : `Link & verify wallet on ${settlementChain.name}`}
+                  </button>
                 ) : linkedWallet.chain_id !== settlementChain.id || linkedWallet.is_verified === false ? (
                   <button
                     type="button"

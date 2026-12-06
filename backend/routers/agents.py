@@ -59,19 +59,35 @@ class UpdateAgentSchema(BaseModel):
     price_per_call_usdc: Optional[float] = None
     pricing_model: Optional[str] = None
 
+def _owner_info(owner: Optional[User]) -> tuple[Optional[str], Optional[str]]:
+    if not owner:
+        return None, None
+    addr = None
+    for w in (owner.wallets or []):
+        if w.is_primary:
+            addr = w.address
+            break
+    if not addr and owner.wallets:
+        addr = owner.wallets[0].address
+    name = (owner.full_name or "").strip() or (f"User {addr[:6]}...{addr[-4:]}" if addr else owner.email)
+    return name, addr
+
+
 @router.get("")
 async def list_public_agents(session: AsyncSession = Depends(get_db)):
     """Lists published & approved agents in the registry."""
     stmt = (
         select(Agent)
-        .options(selectinload(Agent.versions))
+        .options(selectinload(Agent.versions), selectinload(Agent.owner).selectinload(User.wallets))
         .where(Agent.status.in_(["PUBLISHED", "APPROVED"]))
         .order_by(Agent.created_at.desc())
     )
     res = await session.execute(stmt)
     agents = res.scalars().all()
-    return [
-        {
+    results = []
+    for a in agents:
+        owner_name, owner_address = _owner_info(a.owner)
+        results.append({
             "id": a.id,
             "name": a.name,
             "slug": a.slug,
@@ -80,13 +96,16 @@ async def list_public_agents(session: AsyncSession = Depends(get_db)):
             "status": a.status,
             "price_per_call_usdc": float(a.price_per_call_usdc),
             "pricing_model": a.pricing_model,
+            "owner_id": a.owner_id,
+            "owner_name": owner_name,
+            "owner_address": owner_address,
+            "current_version_id": a.current_version_id or (a.versions[-1].id if a.versions else None),
             "current_version": a.versions[-1].version if a.versions else "v1.0.0",
             "model_provider": a.versions[-1].model_provider if a.versions else "openai",
             "model_name": a.versions[-1].model_name if a.versions else "gpt-4o",
             "created_at": a.created_at.isoformat(),
-        }
-        for a in agents
-    ]
+        })
+    return results
 
 @router.post("", dependencies=[Depends(require_permission("agent:create"))])
 async def create_agent(
@@ -210,6 +229,10 @@ async def list_my_agents(
             "status": a.status,
             "price_per_call_usdc": float(a.price_per_call_usdc),
             "pricing_model": a.pricing_model,
+            "current_version_id": a.current_version_id or (a.versions[-1].id if a.versions else None),
+            "current_version": a.versions[-1].version if a.versions else "v1.0.0",
+            "model_provider": a.versions[-1].model_provider if a.versions else "openai",
+            "model_name": a.versions[-1].model_name if a.versions else "gpt-4o",
             "created_at": a.created_at.isoformat(),
             "updated_at": a.updated_at.isoformat(),
             "versions_count": len(a.versions)
@@ -254,10 +277,13 @@ async def get_agent_detail(
             raise HTTPException(status_code=403, detail="You do not have permission to view this draft agent.")
 
     active_v = agent.versions[-1] if agent.versions else None
+    owner_name, owner_address = _owner_info(agent.owner)
 
     return {
         "id": agent.id,
         "owner_id": agent.owner_id,
+        "owner_name": owner_name,
+        "owner_address": owner_address,
         "name": agent.name,
         "slug": agent.slug,
         "description": agent.description,
@@ -468,9 +494,9 @@ async def get_version_build_status(
     session: AsyncSession = Depends(get_db)
 ):
     """Retrieves live container compilation build status and logs for an agent version."""
-    stmt = select(AgentBuild).where(AgentBuild.agent_version_id == version_id).order_by(AgentBuild.built_at.desc())
+    stmt = select(AgentBuild).where(AgentBuild.agent_version_id == version_id).order_by(AgentBuild.built_at.desc()).limit(1)
     res = await session.execute(stmt)
-    build = res.scalar_one_or_none()
+    build = res.scalars().first()
 
     if build:
         return {
@@ -613,7 +639,8 @@ async def validate_agent(
     session.add(validation_record)
 
     if passed:
-        agent.status = "VALIDATED"
+        if agent.status not in ["PUBLISHED", "APPROVED", "PENDING_REVIEW"]:
+            agent.status = "VALIDATED"
     else:
         agent.status = "VALIDATION_FAILED"
 
@@ -776,3 +803,85 @@ async def archive_agent(
     await session.commit()
 
     return {"status": "success", "agent_id": agent.id, "new_status": agent.status}
+
+
+@router.get("/{agent_id}/subscription")
+async def get_agent_subscription_status(
+    agent_id: str,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+):
+    """Returns whether the current user has an active hire/subscription for an agent, remaining timer, and locked escrows."""
+    from datetime import timedelta, timezone
+    from backend.db.models import Escrow, Task, WorkspaceContainer, WorkspaceLease
+
+    now = utc_now()
+    best_expiry = None
+    source = None
+    hired_at = None
+
+    # 1. Check active or settled task escrows for this user + agent (24h access pass per hire)
+    escrow_rows = (
+        await session.execute(
+            select(Escrow, Task.title)
+            .join(Task, Task.id == Escrow.task_id)
+            .join(AgentVersion, AgentVersion.id == Task.agent_version_id)
+            .where(AgentVersion.agent_id == agent_id, Escrow.buyer_id == user.id)
+            .order_by(Escrow.created_at.desc())
+        )
+    ).all()
+
+    locked_escrows = []
+    for escrow, task_title in escrow_rows:
+        if escrow.status in {"CREATED", "FUNDED", "EXECUTING", "COMPLETED", "SETTLEMENT_PENDING"}:
+            locked_escrows.append({
+                "id": escrow.id,
+                "task_id": escrow.task_id,
+                "title": task_title,
+                "status": escrow.status,
+                "amount_usdc": float(escrow.amount_usdc),
+                "deposit_tx_hash": escrow.deposit_tx_hash,
+                "created_at": escrow.created_at.isoformat() if escrow.created_at else None,
+            })
+        if escrow.status in {"FUNDED", "EXECUTING", "COMPLETED", "SETTLEMENT_PENDING", "SETTLED"}:
+            start_ts = escrow.funded_at or escrow.created_at
+            if start_ts is not None:
+                if start_ts.tzinfo is None:
+                    start_ts = start_ts.replace(tzinfo=timezone.utc)
+                exp = start_ts + timedelta(hours=24)
+                if exp > now and (best_expiry is None or exp > best_expiry):
+                    best_expiry = exp
+                    source = "escrow_hire"
+                    hired_at = start_ts
+
+    # 2. Check workspace leases for this user + agent
+    lease_rows = (
+        await session.execute(
+            select(WorkspaceLease)
+            .join(WorkspaceContainer, WorkspaceContainer.id == WorkspaceLease.workspace_id)
+            .where(WorkspaceContainer.agent_id == agent_id, WorkspaceLease.renter_id == user.id)
+            .order_by(WorkspaceLease.created_at.desc())
+        )
+    ).scalars().all()
+
+    for lease in lease_rows:
+        if lease.status in {"ESCROW_LOCKED", "ACTIVE", "SETTLED"} and lease.created_at is not None:
+            start_ts = lease.created_at
+            if start_ts.tzinfo is None:
+                start_ts = start_ts.replace(tzinfo=timezone.utc)
+            exp = start_ts + timedelta(hours=lease.duration_hours or 24)
+            if exp > now and (best_expiry is None or exp > best_expiry):
+                best_expiry = exp
+                source = "workspace_lease"
+                hired_at = start_ts
+
+    remaining_seconds = max(0, int((best_expiry - now).total_seconds())) if best_expiry else 0
+    return {
+        "agent_id": agent_id,
+        "has_active_subscription": best_expiry is not None and remaining_seconds > 0,
+        "source": source,
+        "hired_at": hired_at.isoformat() if hired_at else None,
+        "expires_at": best_expiry.isoformat() if best_expiry else None,
+        "remaining_seconds": remaining_seconds,
+        "locked_escrows": locked_escrows,
+    }

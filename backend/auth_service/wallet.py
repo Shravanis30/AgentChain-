@@ -61,6 +61,21 @@ class WalletService:
 
         if existing:
             if existing.user_id == user.id:
+                if existing.chain_id != chain_id or not existing.is_verified:
+                    existing.chain_id = chain_id
+                    existing.is_verified = True
+                    existing.verified_at = utc_now()
+                    await session.commit()
+                    return {
+                        "status": "success",
+                        "message": f"Wallet {clean_address} verified on chain {chain_id}.",
+                        "wallet": {
+                            "id": existing.id,
+                            "address": existing.address,
+                            "chain_id": existing.chain_id,
+                            "is_primary": existing.is_primary,
+                        },
+                    }
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="This wallet is already linked to your account."
@@ -71,13 +86,15 @@ class WalletService:
                     detail="This wallet is already associated with another user account."
                 )
 
-        # 3. Create secondary wallet
+        # 3. Create linked wallet (primary if user has no other wallets yet)
+        existing_user_wallets = (await session.execute(select(Wallet.id).where(Wallet.user_id == user.id))).all()
         new_wallet = Wallet(
             user_id=user.id,
             address=clean_address,
             chain_id=chain_id,
-            is_primary=False,
-            is_verified=True
+            is_primary=len(existing_user_wallets) == 0,
+            is_verified=True,
+            verified_at=utc_now(),
         )
         session.add(new_wallet)
 

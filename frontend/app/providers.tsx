@@ -35,7 +35,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
   return (
     <WagmiProvider config={wagmiConfig}>
       <QueryClientProvider client={queryClient}>
-        <NextThemesProvider attribute="class" defaultTheme="dark" enableSystem={false}>
+        <NextThemesProvider attribute="class" defaultTheme="light" enableSystem={false}>
           <RainbowKitWrapper>
             <AuthProvider>{children}</AuthProvider>
           </RainbowKitWrapper>

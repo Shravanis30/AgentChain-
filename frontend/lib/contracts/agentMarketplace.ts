@@ -60,6 +60,23 @@ export const AGENT_MARKETPLACE_ABI = [
   },
   {
     inputs: [
+      { name: '_taskId', type: 'bytes32' },
+      { name: '_reason', type: 'string' },
+    ],
+    name: 'raiseDispute',
+    outputs: [],
+    stateMutability: 'nonpayable',
+    type: 'function',
+  },
+  {
+    inputs: [{ name: '_taskId', type: 'bytes32' }],
+    name: 'refundExpiredEscrow',
+    outputs: [],
+    stateMutability: 'nonpayable',
+    type: 'function',
+  },
+  {
+    inputs: [
       { name: '_agentId', type: 'bytes32' },
       { name: '_versionHash', type: 'string' },
       { name: '_amount', type: 'uint256' },

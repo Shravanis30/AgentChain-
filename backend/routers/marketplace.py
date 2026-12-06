@@ -16,6 +16,22 @@ class PostReviewSchema(BaseModel):
     review_text: Optional[str] = None
     task_id: str
 
+def _resolve_owner_identity(owner: Optional[User]) -> tuple[Optional[str], Optional[str]]:
+    if not owner:
+        return None, None
+    primary_wallet = None
+    for w in (owner.wallets or []):
+        if w.is_primary:
+            primary_wallet = w.address
+            break
+    if not primary_wallet and owner.wallets:
+        primary_wallet = owner.wallets[0].address
+    owner_name = (owner.full_name or "").strip() or (
+        f"User {primary_wallet[:6]}...{primary_wallet[-4:]}" if primary_wallet else owner.email
+    )
+    return owner_name, primary_wallet
+
+
 @router.get("/agents")
 async def list_marketplace_agents(
     category: Optional[str] = Query(None, description="Filter by domain category"),
@@ -36,7 +52,15 @@ async def list_marketplace_agents(
     max_price_val = max_price if isinstance(max_price, (int, float)) else None
     sort_by_str = sort_by if isinstance(sort_by, str) else "newest"
 
-    query = select(Agent).options(selectinload(Agent.reviews), selectinload(Agent.versions)).where(Agent.status == "PUBLISHED")
+    query = (
+        select(Agent)
+        .options(
+            selectinload(Agent.reviews),
+            selectinload(Agent.versions),
+            selectinload(Agent.owner).selectinload(User.wallets),
+        )
+        .where(Agent.status == "PUBLISHED")
+    )
 
     if category_str:
         query = query.where(Agent.category == category_str.lower())
@@ -74,6 +98,7 @@ async def list_marketplace_agents(
         ratings = [r.rating for r in a.reviews]
         avg_rating = round(sum(ratings) / len(ratings), 1) if ratings else 0.0
         active_version = a.versions[-1] if a.versions else None
+        owner_name, owner_address = _resolve_owner_identity(a.owner)
 
         results.append({
             "id": a.id,
@@ -89,6 +114,9 @@ async def list_marketplace_agents(
             "current_version": active_version.version if active_version else "v1.0.0",
             "model_provider": active_version.model_provider if active_version else "openai",
             "model_name": active_version.model_name if active_version else "gpt-4o",
+            "owner_id": a.owner_id,
+            "owner_name": owner_name,
+            "owner_address": owner_address,
             "published_at": a.published_at.isoformat() if a.published_at else a.created_at.isoformat()
         })
 
@@ -106,7 +134,16 @@ async def get_marketplace_agent_profile(
     session: AsyncSession = Depends(get_db)
 ):
     """Retrieves detailed marketplace profile for a published agent."""
-    stmt = select(Agent).where(Agent.id == agent_id, Agent.status == "PUBLISHED")
+    stmt = (
+        select(Agent)
+        .options(
+            selectinload(Agent.reviews),
+            selectinload(Agent.versions),
+            selectinload(Agent.tool_permissions),
+            selectinload(Agent.owner).selectinload(User.wallets),
+        )
+        .where(Agent.id == agent_id, Agent.status == "PUBLISHED")
+    )
     res = await session.execute(stmt)
     agent = res.scalar_one_or_none()
 
@@ -119,6 +156,7 @@ async def get_marketplace_agent_profile(
         (version for version in agent.versions if version.id == agent.current_version_id and version.is_active),
         None,
     )
+    owner_name, owner_address = _resolve_owner_identity(agent.owner)
 
     return {
         "id": agent.id,
@@ -131,6 +169,9 @@ async def get_marketplace_agent_profile(
         "status": agent.status,
         "rating": avg_rating,
         "total_reviews": len(agent.reviews),
+        "owner_id": agent.owner_id,
+        "owner_name": owner_name,
+        "owner_address": owner_address,
         "current_version_id": active_version.id if active_version else None,
         "current_version": {
             "version": active_version.version if active_version else "v1.0.0",

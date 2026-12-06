@@ -102,11 +102,29 @@ class DAGBuilder:
 
     @staticmethod
     def construct_dag_from_intent(user_prompt: str, category: str = "general") -> Dict[str, Any]:
-        """Generates structured DAG nodes and edges based on user task intent."""
-        # Multi-node DAG structure
+        """Generates structured DAG nodes and edges tailored to prompt domains and categories."""
+        lower = (user_prompt or "").lower()
         n1_id = "node-1-research"
         n2_id = "node-2-coding"
         n3_id = "node-3-review"
+
+        # Infer mid-node specialization from user intent while keeping canonical 3-node structure
+        if category == "coding" or any(w in lower for w in ("code", "contract", "solidity", "api", "python", "typescript", "debug", "build")):
+            n2_domain = "coding"
+            n2_title = "Technical Implementation & Architecture"
+            n2_prompt = f"Construct the technical implementation, architecture, or code analysis for: {user_prompt}"
+        elif any(w in lower for w in ("support", "customer", "flight", "booking", "seat", "ticket", "refund", "help")):
+            n2_domain = "general"
+            n2_title = "Customer Support & Policy Resolution"
+            n2_prompt = f"Address the customer request accurately with clear resolution steps for: {user_prompt}"
+        elif any(w in lower for w in ("finance", "budget", "usdc", "escrow", "token", "yield", "pricing")):
+            n2_domain = "finance"
+            n2_title = "Financial & Escrow Analysis"
+            n2_prompt = f"Analyze pricing, escrow mechanics, and quantitative breakdown for: {user_prompt}"
+        else:
+            n2_domain = category if category in {"research", "coding", "finance", "legal", "security", "general"} else "general"
+            n2_title = "Specialist Analysis & Synthesis"
+            n2_prompt = f"Produce the core domain solution and structured breakdown for: {user_prompt}"
 
         nodes = [
             {
@@ -119,16 +137,16 @@ class DAGBuilder:
             {
                 "id": n2_id,
                 "step_order": 2,
-                "domain": "coding" if category == "coding" else "general",
-                "title": "Technical Implementation & Computation",
-                "input_prompt": f"Construct code and logical solution for: {user_prompt}"
+                "domain": n2_domain,
+                "title": n2_title,
+                "input_prompt": n2_prompt
             },
             {
                 "id": n3_id,
                 "step_order": 3,
                 "domain": "security",
                 "title": "Verification & Quality Audit",
-                "input_prompt": f"Audit outputs from research and technical steps for safety and accuracy."
+                "input_prompt": "Audit and synthesize outputs from prior steps for accuracy, safety, and completeness."
             }
         ]
 

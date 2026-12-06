@@ -1,10 +1,12 @@
 from typing import Optional, List, Dict, Any
+import hashlib
 from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Query
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, update
 
+from backend.config import settings
 from backend.db.session import get_db
 from backend.db.models import User, Wallet, Session as UserSession, Role, UserRole
 from backend.auth_service.auth import auth_service
@@ -52,14 +54,14 @@ class SessionRevokeRequest(BaseModel):
     revoke_all: bool = False
 
 
-@router.get("/nonce", dependencies=[Depends(rate_limit(max_requests=20, window_seconds=60))])
+@router.get("/nonce", dependencies=[Depends(rate_limit(max_requests=60 if settings.ENVIRONMENT != "production" else 20, window_seconds=60))])
 async def get_nonce(wallet_address: Optional[str] = Query(None)):
     """Generates an EIP-4361 single-use random SIWE nonce challenge stored in Redis."""
     nonce = await auth_service.generate_siwe_nonce(wallet_address)
     return {"nonce": nonce, "expires_in_seconds": 300}
 
 
-@router.post("/siwe", dependencies=[Depends(rate_limit(max_requests=10, window_seconds=60))])
+@router.post("/siwe", dependencies=[Depends(rate_limit(max_requests=30 if settings.ENVIRONMENT != "production" else 10, window_seconds=60))])
 async def verify_siwe(
     req: SIWEVerifyRequest,
     request: Request,
@@ -79,9 +81,10 @@ async def verify_siwe(
     return res
 
 
-@router.post("/register", dependencies=[Depends(rate_limit(max_requests=5, window_seconds=60))])
+@router.post("/register", dependencies=[Depends(rate_limit(max_requests=30 if settings.ENVIRONMENT != "production" else 5, window_seconds=60))])
 async def register_password_user(
     req: PasswordRegisterRequest,
+    request: Request,
     session: AsyncSession = Depends(get_db)
 ):
     """Registers a new user account with Argon2id password hashing."""
@@ -113,10 +116,23 @@ async def register_password_user(
         ur = UserRole(user_id=user.id, role_id=role_obj.id)
         session.add(ur)
 
-    await session.commit()
+    await session.flush()
 
     roles, permissions = await auth_service.get_user_roles_and_permissions(session, user.id)
     token = auth_service.create_access_token(user_id=user.id, email=clean_email, roles=roles, permissions=permissions)
+
+    ip = request.client.host if request.client else None
+    ua = request.headers.get("user-agent")
+    user_session = UserSession(
+        user_id=user.id,
+        token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest(),
+        ip_address=ip,
+        user_agent=ua,
+        auth_method="password",
+        expires_at=datetime.now(timezone.utc) + timedelta(days=7)
+    )
+    session.add(user_session)
+    await session.commit()
 
     return {
         "access_token": token,
@@ -128,7 +144,7 @@ async def register_password_user(
     }
 
 
-@router.post("/login", dependencies=[Depends(rate_limit(max_requests=5, window_seconds=60))])
+@router.post("/login", dependencies=[Depends(rate_limit(max_requests=30 if settings.ENVIRONMENT != "production" else 5, window_seconds=60))])
 async def login_password_user(
     req: PasswordLoginRequest,
     request: Request,
@@ -149,15 +165,12 @@ async def login_password_user(
     roles, permissions = await auth_service.get_user_roles_and_permissions(session, user.id)
     token = auth_service.create_access_token(user_id=user.id, email=clean_email, roles=roles, permissions=permissions)
 
-    payload = await auth_service.verify_jwt_token(token)
-    jti = payload.get("jti", "") if payload else ""
-
     ip = request.client.host if request.client else None
     ua = request.headers.get("user-agent")
 
     user_session = UserSession(
         user_id=user.id,
-        token_hash=jti,
+        token_hash=hashlib.sha256(token.encode("utf-8")).hexdigest(),
         ip_address=ip,
         user_agent=ua,
         auth_method="password",
@@ -187,6 +200,13 @@ async def logout_user(
     if auth_header.startswith("Bearer "):
         token = auth_header.split(" ")[1]
         payload = await auth_service.verify_jwt_token(token)
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        await session.execute(
+            update(UserSession)
+            .where(UserSession.user_id == user.id, UserSession.token_hash == token_hash)
+            .values(is_revoked=True)
+        )
+        await session.commit()
         if payload and payload.get("jti"):
             await auth_service.revoke_user_session(session, user.id, session_id="", jti=payload["jti"])
 

@@ -238,6 +238,110 @@ class OllamaProvider(LLMProvider):
         return 0.0
 
 
+class GoogleProvider(LLMProvider):
+    """Production Google Gemini LLM Provider."""
+
+    def __init__(self):
+        self.api_key = os.getenv("GOOGLE_API_KEY", settings.GOOGLE_API_KEY)
+
+    async def generate_response(
+        self, system_instructions: str, user_prompt: str, model_name: str,
+        temperature: float = 0.7, max_tokens: int = 4096, rag_context: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        if not self.api_key or self.api_key.startswith(("test", "placeholder")):
+            raise UnconfiguredProviderError("GOOGLE_API_KEY is unconfigured.")
+        import httpx
+        prompt = f"{rag_context}\n\n{user_prompt}" if rag_context else user_prompt
+        try:
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                resp = await client.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent",
+                    params={"key": self.api_key},
+                    json={
+                        "systemInstruction": {"parts": [{"text": system_instructions}]},
+                        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                        "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens},
+                    },
+                )
+                if resp.status_code != 200:
+                    raise LLMProviderError(f"Google Gemini API Error ({resp.status_code})")
+                data = resp.json()
+                text = data["candidates"][0]["content"]["parts"][0]["text"]
+                usage = data.get("usageMetadata", {})
+                prompt_tokens = int(usage.get("promptTokenCount", 0))
+                completion_tokens = int(usage.get("candidatesTokenCount", 0))
+                return {
+                    "output_text": text,
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                    "total_tokens": prompt_tokens + completion_tokens,
+                    "cost_usdc": self.calculate_cost_usdc(model_name, prompt_tokens, completion_tokens),
+                    "model_provider": "google",
+                    "model_name": model_name,
+                }
+        except Exception as e:
+            if isinstance(e, (UnconfiguredProviderError, LLMProviderError)):
+                raise e
+            raise LLMProviderError(f"Google Gemini Client Error: {str(e)}")
+
+    def calculate_cost_usdc(self, model_name: str, prompt_tokens: int, completion_tokens: int) -> float:
+        return round((prompt_tokens * 0.0001 / 1000) + (completion_tokens * 0.0004 / 1000), 6)
+
+
+class OpenRouterProvider(LLMProvider):
+    """Production OpenRouter LLM Provider."""
+
+    def __init__(self):
+        self.api_key = os.getenv("OPENROUTER_API_KEY", "")
+
+    async def generate_response(
+        self, system_instructions: str, user_prompt: str, model_name: str,
+        temperature: float = 0.7, max_tokens: int = 4096, rag_context: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        if not self.api_key or self.api_key.startswith(("sk-placeholder", "sk-test")):
+            raise UnconfiguredProviderError("OPENROUTER_API_KEY is unconfigured.")
+        import httpx
+        prompt = f"{rag_context}\n\n{user_prompt}" if rag_context else user_prompt
+        try:
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                resp = await client.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},
+                    json={
+                        "model": model_name,
+                        "messages": [
+                            {"role": "system", "content": system_instructions},
+                            {"role": "user", "content": prompt},
+                        ],
+                        "temperature": temperature,
+                        "max_tokens": max_tokens,
+                    },
+                )
+                if resp.status_code != 200:
+                    raise LLMProviderError(f"OpenRouter API Error ({resp.status_code})")
+                data = resp.json()
+                text = data["choices"][0]["message"]["content"]
+                usage = data.get("usage", {})
+                prompt_tokens = int(usage.get("prompt_tokens", 0))
+                completion_tokens = int(usage.get("completion_tokens", 0))
+                return {
+                    "output_text": text,
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                    "total_tokens": prompt_tokens + completion_tokens,
+                    "cost_usdc": 0.0,
+                    "model_provider": "openrouter",
+                    "model_name": model_name,
+                }
+        except Exception as e:
+            if isinstance(e, (UnconfiguredProviderError, LLMProviderError)):
+                raise e
+            raise LLMProviderError(f"OpenRouter Client Error: {str(e)}")
+
+    def calculate_cost_usdc(self, model_name: str, prompt_tokens: int, completion_tokens: int) -> float:
+        return 0.0
+
+
 class LLMProviderFactory:
     """Factory creating configured LLM provider instances."""
 
@@ -248,6 +352,10 @@ class LLMProviderFactory:
             return OpenAIProvider()
         elif p_name == "anthropic":
             return AnthropicProvider()
+        elif p_name == "google":
+            return GoogleProvider()
+        elif p_name == "openrouter":
+            return OpenRouterProvider()
         elif p_name == "local":
             return OllamaProvider()
         else:

@@ -90,6 +90,26 @@ ESCROW_ABI = [
         "type": "function"
     },
     {
+        "inputs": [
+            {"name": "_taskId", "type": "bytes32"},
+            {"name": "_reason", "type": "string"}
+        ],
+        "name": "raiseDispute",
+        "outputs": [],
+        "stateMutability": "nonpayable",
+        "type": "function"
+    },
+    {
+        "inputs": [
+            {"name": "_taskId", "type": "bytes32"},
+            {"name": "_refundClient", "type": "bool"}
+        ],
+        "name": "resolveDispute",
+        "outputs": [],
+        "stateMutability": "nonpayable",
+        "type": "function"
+    },
+    {
         "inputs": [{"name": "", "type": "bytes32"}],
         "name": "escrows",
         "outputs": [
@@ -362,6 +382,27 @@ class EscrowClient:
         tx_hash = await transaction_service.send_signed_transaction(tx_dict, oracle_account)
         await transaction_service.wait_for_receipt(tx_hash)
         logger.info(f"[ESCROW CLIENT] Settle transaction confirmed: {tx_hash}")
+        return tx_hash
+
+    async def resolve_dispute_onchain(
+        self,
+        owner_account: Account,
+        task_id: str,
+        refund_client: bool,
+    ) -> str:
+        """Executes AgentMarketplace.resolveDispute on-chain as contract owner."""
+        task_bytes32 = self.to_task_bytes32(task_id)
+        contract = self.get_escrow_contract()
+        data = contract.encode_abi("resolveDispute", args=[task_bytes32, refund_client])
+        tx_dict = {
+            "from": AsyncWeb3.to_checksum_address(owner_account.address),
+            "to": AsyncWeb3.to_checksum_address(self.escrow_address),
+            "data": data,
+            "value": 0,
+        }
+        tx_hash = await transaction_service.send_signed_transaction(tx_dict, owner_account)
+        await transaction_service.wait_for_receipt(tx_hash)
+        logger.info(f"[ESCROW CLIENT] Dispute resolution confirmed: {tx_hash}")
         return tx_hash
 
     async def verify_full_cycle(

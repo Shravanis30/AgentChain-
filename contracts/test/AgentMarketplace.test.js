@@ -123,4 +123,32 @@ describe("AgentMarketplace & Escrow Hardened Contracts", function () {
     escrow = await marketplace.escrows(TASK_ID);
     expect(escrow.status).to.equal(3); // REFUNDED
   });
+
+  it("should resolve disputes in favor of developer with 85/10/5 split and enforce guards", async function () {
+    const devTaskId = hre.ethers.keccak256(hre.ethers.toUtf8Bytes("task_dispute_dev_002"));
+    await marketplace.connect(client).lockTaskEscrow(devTaskId, developer.address, ONE_USDC, 3600);
+
+    await expect(
+      marketplace.connect(unauthorized).raiseDispute(devTaskId, "Not a participant")
+    ).to.be.revertedWith("Marketplace: Not participant");
+
+    await marketplace.connect(developer).raiseDispute(devTaskId, "Deliverable matches specification");
+    expect((await marketplace.escrows(devTaskId)).status).to.equal(4); // DISPUTED
+
+    const devBefore = await usdc.balanceOf(developer.address);
+    const stakerBefore = await usdc.balanceOf(stakerVault.address);
+    const daoBefore = await usdc.balanceOf(daoVault.address);
+
+    await marketplace.connect(owner).resolveDispute(devTaskId, false);
+
+    expect((await usdc.balanceOf(developer.address)) - devBefore).to.equal(850000n);
+    expect((await usdc.balanceOf(stakerVault.address)) - stakerBefore).to.equal(100000n);
+    expect((await usdc.balanceOf(daoVault.address)) - daoBefore).to.equal(50000n);
+    expect((await marketplace.escrows(devTaskId)).status).to.equal(2); // SETTLED
+
+    // Prevent double settlement
+    await expect(
+      marketplace.connect(oracle).settleTaskEscrow(devTaskId, PROOF_HASH)
+    ).to.be.revertedWith("Marketplace: Escrow is not in LOCKED status");
+  });
 });

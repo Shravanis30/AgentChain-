@@ -124,11 +124,11 @@ export function Hero() {
               whileHover={{ scale: 1.03, y: -2 }}
               whileTap={{ scale: 0.98 }}
               href="#how-it-works"
-              className="w-full sm:w-auto inline-flex items-center justify-center px-8 py-4 rounded-xl bg-gradient-to-r from-cyan-600 via-blue-600 to-purple-600 dark:from-cyan-500 dark:via-blue-600 dark:to-purple-600 text-white dark:text-slate-950 font-bold text-base shadow-lg shadow-cyan-500/25 hover:shadow-cyan-500/40 transition-all min-h-[44px]"
+              className="w-full sm:w-auto inline-flex items-center justify-center px-8 py-4 rounded-xl bg-gradient-to-r from-cyan-600 via-blue-600 to-purple-600 dark:from-cyan-500 dark:via-blue-600 dark:to-purple-600 text-white font-bold text-base shadow-lg shadow-cyan-500/25 hover:shadow-cyan-500/40 transition-all min-h-[44px]"
             >
-              <Bot className="w-5 h-5 mr-2 text-white dark:text-slate-950" />
+              <Bot className="w-5 h-5 mr-2 text-white" />
               <span>Launch an Agent</span>
-              <ArrowRight className="w-4 h-4 ml-2 text-white dark:text-slate-950" />
+              <ArrowRight className="w-4 h-4 ml-2 text-white" />
             </motion.a>
 
             {/* Secondary CTA */}
@@ -136,7 +136,7 @@ export function Hero() {
               whileHover={{ scale: 1.03, y: -2 }}
               whileTap={{ scale: 0.98 }}
               href="/marketplace"
-              className="w-full sm:w-auto inline-flex items-center justify-center px-8 py-4 rounded-xl bg-white dark:bg-slate-900/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 font-semibold text-base border border-slate-300 dark:border-slate-700/80 hover:border-cyan-500/50 transition-all backdrop-blur-md shadow-sm min-h-[44px]"
+              className="w-full sm:w-auto inline-flex items-center justify-center px-8 py-4 rounded-xl bg-white dark:bg-slate-800/90 hover:bg-slate-100 dark:hover:bg-slate-700/90 text-slate-900 dark:text-white font-semibold text-base border border-slate-300 dark:border-slate-600 hover:border-cyan-500/50 transition-all backdrop-blur-md shadow-sm min-h-[44px]"
             >
               <Code2 className="w-5 h-5 mr-2 text-cyan-600 dark:text-cyan-400" />
               <span>Browse Marketplace</span>

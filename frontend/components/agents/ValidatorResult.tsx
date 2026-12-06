@@ -17,17 +17,23 @@ import { api } from '@/lib/api-client';
 
 interface ValidatorResultProps {
   agentId: string;
+  autoValidate?: boolean;
+  initialPassed?: boolean;
   onValidated?: (passed: boolean) => void;
 }
 
-export function ValidatorResult({ agentId, onValidated }: ValidatorResultProps) {
+export function ValidatorResult({ agentId, autoValidate = true, initialPassed = false, onValidated }: ValidatorResultProps) {
   const [isValidating, setIsValidating] = useState<boolean>(false);
   const [result, setResult] = useState<{
     passed: boolean;
     risk_score: number;
     findings: any[];
     new_status?: string;
-  } | null>(null);
+  } | null>(
+    !autoValidate && initialPassed
+      ? { passed: true, risk_score: 0, findings: [], new_status: 'VALIDATED' }
+      : null
+  );
   const [error, setError] = useState<string | null>(null);
 
   const runValidation = async () => {
@@ -52,10 +58,10 @@ export function ValidatorResult({ agentId, onValidated }: ValidatorResultProps) 
   };
 
   useEffect(() => {
-    if (agentId) {
+    if (agentId && autoValidate) {
       runValidation();
     }
-  }, [agentId]);
+  }, [agentId, autoValidate]);
 
   return (
     <div className="p-6 sm:p-8 rounded-3xl glass-panel border border-slate-200 dark:border-slate-800 space-y-6 shadow-xl">
@@ -125,31 +131,47 @@ export function ValidatorResult({ agentId, onValidated }: ValidatorResultProps) 
           </div>
 
           {/* Checks Performed Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 font-mono text-xs">
-            <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
-              <div className="flex items-center justify-between text-slate-400">
-                <span>Prompt Injection Scan</span>
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-              </div>
-              <p className="font-bold text-slate-900 dark:text-white">Clean (No Payload)</p>
-            </div>
+          {(() => {
+            const findingsText = (result.findings || [])
+              .map((f: any) => (typeof f === 'string' ? f : f.message || '').toLowerCase())
+              .join(' ');
+            const hasPromptIssue = findingsText.includes('prompt');
+            const hasShellIssue = findingsText.includes('shell');
+            const hasExfilIssue = findingsText.includes('exfiltration') || findingsText.includes('network');
+            return (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 font-mono text-xs">
+                <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
+                  <div className="flex items-center justify-between text-slate-400">
+                    <span>Prompt Injection Scan</span>
+                    {hasPromptIssue ? <ShieldAlert className="w-3.5 h-3.5 text-rose-500" /> : <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />}
+                  </div>
+                  <p className={`font-bold ${hasPromptIssue ? 'text-rose-500' : 'text-slate-900 dark:text-white'}`}>
+                    {hasPromptIssue ? 'Blocked Pattern Found' : 'Clean (No Payload)'}
+                  </p>
+                </div>
 
-            <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
-              <div className="flex items-center justify-between text-slate-400">
-                <span>Shell Sandbox Check</span>
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-              </div>
-              <p className="font-bold text-slate-900 dark:text-white">Strict Isolation</p>
-            </div>
+                <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
+                  <div className="flex items-center justify-between text-slate-400">
+                    <span>Shell Sandbox Check</span>
+                    {hasShellIssue ? <ShieldAlert className="w-3.5 h-3.5 text-rose-500" /> : <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />}
+                  </div>
+                  <p className={`font-bold ${hasShellIssue ? 'text-rose-500' : 'text-slate-900 dark:text-white'}`}>
+                    {hasShellIssue ? 'Shell Access Flagged' : 'Strict Isolation'}
+                  </p>
+                </div>
 
-            <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
-              <div className="flex items-center justify-between text-slate-400">
-                <span>Credential Leak Scan</span>
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
+                  <div className="flex items-center justify-between text-slate-400">
+                    <span>Capability Boundary</span>
+                    {hasExfilIssue ? <ShieldAlert className="w-3.5 h-3.5 text-amber-500" /> : <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />}
+                  </div>
+                  <p className={`font-bold ${hasExfilIssue ? 'text-amber-500' : 'text-slate-900 dark:text-white'}`}>
+                    {hasExfilIssue ? 'High-Risk Combination' : 'Least-Privilege Scoped'}
+                  </p>
+                </div>
               </div>
-              <p className="font-bold text-slate-900 dark:text-white">Zero Hardcoded Keys</p>
-            </div>
-          </div>
+            );
+          })()}
 
           {/* Findings List if Any */}
           {result.findings && result.findings.length > 0 && (

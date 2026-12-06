@@ -14,6 +14,8 @@ import {
   Check,
   Filter,
   UserCheck,
+  Trash2,
+  Pencil,
   Wallet as WalletIcon
 } from 'lucide-react';
 import { api, AdminUser } from '@/lib/api-client';
@@ -26,6 +28,8 @@ export function UserTable() {
   const [roleFilter, setRoleFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
+  const [editingUserId, setEditingUserId] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState<string>('');
   const [copiedAddress, setCopiedAddress] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
@@ -76,6 +80,52 @@ export function UserTable() {
         message: err?.message || `Failed to ${actionLabel.toLowerCase()} user account.`,
         type: 'error',
       });
+      setTimeout(() => setToast(null), 5000);
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
+  const handleDeleteUser = async (user: AdminUser) => {
+    try {
+      setActionLoadingId(user.id);
+      await api.deleteAdminUser(user.id);
+      setUsers((prev) => prev.filter((u) => u.id !== user.id));
+      setToast({
+        message: `Removed user account ${user.full_name || user.email}.`,
+        type: 'success',
+      });
+      setTimeout(() => setToast(null), 4000);
+    } catch (err: any) {
+      setToast({
+        message: err?.message || 'Failed to remove user account.',
+        type: 'error',
+      });
+      setTimeout(() => setToast(null), 5000);
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
+  const handleSaveName = async (userId: string) => {
+    const trimmed = editingName.trim();
+    if (trimmed.length < 2) {
+      setToast({ message: 'Name must be at least 2 characters.', type: 'error' });
+      setTimeout(() => setToast(null), 4000);
+      return;
+    }
+    try {
+      setActionLoadingId(userId);
+      const res = await api.updateAdminUserName(userId, trimmed);
+      setUsers((prev) =>
+        prev.map((u) => (u.id === userId ? { ...u, full_name: res.full_name } : u))
+      );
+      setEditingUserId(null);
+      setEditingName('');
+      setToast({ message: `Updated user name to "${res.full_name}".`, type: 'success' });
+      setTimeout(() => setToast(null), 4000);
+    } catch (err: any) {
+      setToast({ message: err?.message || 'Failed to update user name.', type: 'error' });
       setTimeout(() => setToast(null), 5000);
     } finally {
       setActionLoadingId(null);
@@ -217,7 +267,7 @@ export function UserTable() {
 
         <div className="flex items-center gap-2 flex-wrap">
           {/* Role Filter */}
-          <div className="flex items-center gap-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-1 text-xs font-mono shadow-sm">
+          <div className="flex flex-wrap items-center gap-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-1 text-xs font-mono shadow-sm">
             <span className="text-[10px] text-slate-400 px-2 flex items-center gap-1">
               <Filter className="w-3 h-3" /> Role:
             </span>
@@ -237,7 +287,7 @@ export function UserTable() {
           </div>
 
           {/* Status Filter */}
-          <div className="flex items-center gap-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-1 text-xs font-mono shadow-sm">
+          <div className="flex flex-wrap items-center gap-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-1 text-xs font-mono shadow-sm">
             <span className="text-[10px] text-slate-400 px-2">Status:</span>
             {(['ALL', 'ACTIVE', 'SUSPENDED'] as const).map((s) => (
               <button
@@ -257,9 +307,115 @@ export function UserTable() {
       </div>
 
       {/* Main Table */}
-      <div className="rounded-3xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm dark:shadow-xl w-full max-w-full">
-        <div className="overflow-x-auto w-full max-w-full">
-          <table className="w-full text-left font-mono text-xs min-w-[700px]">
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm w-full max-w-full">
+        {/* Mobile Stacked Cards (<768px) */}
+        <div className="md:hidden divide-y divide-slate-200 dark:divide-slate-800">
+          {loading ? (
+            <div className="p-8 text-center font-mono text-xs text-slate-500">
+              <Loader2 className="w-5 h-5 animate-spin mx-auto mb-2 text-amber-500" />
+              <span>Loading registered platform users...</span>
+            </div>
+          ) : error ? (
+            <div className="p-6 text-center font-mono text-xs text-rose-500">{error}</div>
+          ) : filteredUsers.length === 0 ? (
+            <div className="p-8 text-center font-mono text-xs text-slate-500">
+              No users match the selected filters or search query.
+            </div>
+          ) : (
+            filteredUsers.map((u) => {
+              const isSuspended = !u.is_active;
+              const isActionLoading = actionLoadingId === u.id;
+              return (
+                <div key={u.id} className="p-4 space-y-2.5 font-mono text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                        {editingUserId === u.id ? (
+                          <div className="flex items-center gap-1.5 w-full">
+                            <input
+                              type="text"
+                              value={editingName}
+                              onChange={(e) => setEditingName(e.target.value)}
+                              className="flex-1 px-2 py-1 rounded border border-indigo-400 bg-white dark:bg-slate-950 text-xs font-mono"
+                              aria-label="Edit user name"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleSaveName(u.id)}
+                              className="px-2 py-1 rounded bg-indigo-600 text-white text-[10px]"
+                            >
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingUserId(null)}
+                              className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-[10px]"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <span className="truncate">{u.full_name || u.email}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingUserId(u.id);
+                                setEditingName(u.full_name || '');
+                              }}
+                              className="text-slate-400 hover:text-indigo-500 p-0.5 shrink-0"
+                              title="Edit Name"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-500 truncate">{u.raw_email || u.primary_wallet || u.email}</div>
+                    </div>
+                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold border shrink-0 ${
+                      u.is_active
+                        ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
+                        : 'bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/30'
+                    }`}>
+                      {u.is_active ? 'ACTIVE' : 'SUSPENDED'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {u.roles.map((r) => (
+                      <span key={r} className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-bold border border-slate-200 dark:border-slate-700">
+                        {r === 'AGENT_OWNER' ? 'DEVELOPER' : r}
+                      </span>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      onClick={() => handleToggleStatus(u)}
+                      disabled={isActionLoading}
+                      className={`px-3 py-2 rounded-xl font-bold text-xs border min-h-[44px] ${
+                        isSuspended
+                          ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {isSuspended ? 'Reactivate' : 'Suspend'}
+                    </button>
+                    <button
+                      onClick={() => handleDeleteUser(u)}
+                      disabled={isActionLoading || u.roles.includes('SUPER_ADMIN')}
+                      className="px-3 py-2 rounded-xl font-bold text-xs border min-h-[44px] bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/30 disabled:opacity-40"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto w-full max-w-full">
+          <table className="w-full text-left font-mono text-xs">
             <thead className="bg-slate-50 dark:bg-slate-900/80 text-slate-600 dark:text-slate-400 uppercase border-b border-slate-200 dark:border-slate-800">
               <tr>
                 <th className="p-4">User / Email</th>
@@ -325,9 +481,53 @@ export function UserTable() {
                             {u.full_name?.charAt(0)?.toUpperCase() || u.email?.charAt(0)?.toUpperCase() || 'U'}
                           </div>
                           <div className="min-w-0">
-                            <div className="font-bold text-slate-900 dark:text-white truncate">
-                              {u.full_name || (u.primary_wallet ? `User ${u.primary_wallet.slice(0, 6)}...${u.primary_wallet.slice(-4)}` : u.email)}
-                            </div>
+                            {editingUserId === u.id ? (
+                              <div className="flex items-center gap-1.5 mb-1">
+                                <input
+                                  type="text"
+                                  value={editingName}
+                                  onChange={(e) => setEditingName(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') void handleSaveName(u.id);
+                                    if (e.key === 'Escape') setEditingUserId(null);
+                                  }}
+                                  className="px-2 py-1 rounded-lg border border-indigo-400 bg-white dark:bg-slate-950 text-slate-900 dark:text-white text-xs font-mono w-44"
+                                  aria-label="Edit user name"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={isActionLoading}
+                                  onClick={() => handleSaveName(u.id)}
+                                  className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-bold"
+                                >
+                                  Save
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingUserId(null)}
+                                  className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-500 text-[10px]"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                                <span className="truncate">
+                                  {u.full_name || (u.primary_wallet ? `User ${u.primary_wallet.slice(0, 6)}...${u.primary_wallet.slice(-4)}` : u.email)}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingUserId(u.id);
+                                    setEditingName(u.full_name || '');
+                                  }}
+                                  className="p-1 rounded text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
+                                  title="Edit user name"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
+                              </div>
+                            )}
                             <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate flex items-center gap-1.5">
                               <span className="font-mono">{u.raw_email || u.primary_wallet || 'No Email'}</span>
                               <span>•</span>
@@ -421,30 +621,43 @@ export function UserTable() {
 
                       {/* Admin Action */}
                       <td className="p-4 text-right">
-                        <button
-                          onClick={() => handleToggleStatus(u)}
-                          disabled={isActionLoading}
-                          className={`px-3 py-1.5 rounded-lg font-bold text-[11px] transition-colors border flex items-center gap-1.5 ml-auto ${
-                            isSuspended
-                              ? 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
-                              : 'bg-slate-100 hover:bg-rose-500/10 text-slate-700 hover:text-rose-600 dark:bg-slate-800 dark:hover:bg-rose-500/20 dark:text-slate-300 dark:hover:text-rose-400 border-slate-200 dark:border-slate-700'
-                          } disabled:opacity-50`}
-                          title={isSuspended ? 'Reactivate user account' : 'Suspend user account'}
-                        >
-                          {isActionLoading ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : isSuspended ? (
-                            <>
-                              <UserCheck className="w-3.5 h-3.5" />
-                              Reactivate
-                            </>
-                          ) : (
-                            <>
-                              <UserX className="w-3.5 h-3.5" />
-                              Suspend
-                            </>
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            onClick={() => handleToggleStatus(u)}
+                            disabled={isActionLoading}
+                            className={`px-3 py-1.5 rounded-lg font-bold text-[11px] transition-colors border flex items-center gap-1.5 ${
+                              isSuspended
+                                ? 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
+                                : 'bg-slate-100 hover:bg-rose-500/10 text-slate-700 hover:text-rose-600 dark:bg-slate-800 dark:hover:bg-rose-500/20 dark:text-slate-300 dark:hover:text-rose-400 border-slate-200 dark:border-slate-700'
+                            } disabled:opacity-50`}
+                            title={isSuspended ? 'Reactivate user account' : 'Suspend user account'}
+                          >
+                            {isActionLoading ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : isSuspended ? (
+                              <>
+                                <UserCheck className="w-3.5 h-3.5" />
+                                Reactivate
+                              </>
+                            ) : (
+                              <>
+                                <UserX className="w-3.5 h-3.5" />
+                                Suspend
+                              </>
+                            )}
+                          </button>
+                          {!u.roles.includes('SUPER_ADMIN') && (
+                            <button
+                              onClick={() => handleDeleteUser(u)}
+                              disabled={isActionLoading}
+                              className="px-2.5 py-1.5 rounded-lg font-bold text-[11px] bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-400 border border-rose-500/30 transition-colors flex items-center gap-1 disabled:opacity-50"
+                              title="Remove account"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Remove
+                            </button>
                           )}
-                        </button>
+                        </div>
                       </td>
                     </tr>
                   );

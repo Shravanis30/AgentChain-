@@ -34,6 +34,8 @@ export default function PublishAgentPage() {
   const [isValidated, setIsValidated] = useState<boolean>(false);
   const [isPublished, setIsPublished] = useState<boolean>(false);
   const [txHash, setTxHash] = useState<string | null>(null);
+  const [isSubmittingReview, setIsSubmittingReview] = useState<boolean>(false);
+  const [reviewMessage, setReviewMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (agentId) {
@@ -46,12 +48,12 @@ export default function PublishAgentPage() {
     try {
       const data = await api.getAgentDetail(agentId);
       setAgent(data);
-      if (data?.status === 'VALIDATED' || data?.status === 'APPROVED' || data?.status === 'PUBLISHED') {
+      if (data?.status === 'VALIDATED' || data?.status === 'PENDING_REVIEW' || data?.status === 'APPROVED' || data?.status === 'PUBLISHED') {
         setIsValidated(true);
       }
       if (data?.status === 'PUBLISHED') {
         setIsPublished(true);
-        setTxHash(data?.current_version?.onchain_tx_hash || '0x842c250d102d5884321c37f91d7f966f1a5a3df985d70f4ff06e47bb9d409c23');
+        setTxHash(data?.current_version?.onchain_tx_hash || null);
       }
 
       const versionId = data?.current_version_id || data?.current_version?.id;
@@ -224,16 +226,71 @@ export default function PublishAgentPage() {
           {/* Stage 1: Static Security Validator */}
           <ValidatorResult
             agentId={agentId}
+            autoValidate={agent.status === 'DRAFT' || agent.status === 'VALIDATION_FAILED'}
+            initialPassed={isValidated || isPublished}
             onValidated={(passed) => {
               setIsValidated(passed);
+              if (passed && agent.status !== 'PUBLISHED' && agent.status !== 'APPROVED' && agent.status !== 'PENDING_REVIEW') {
+                setAgent((prev: any) => (prev ? { ...prev, status: 'VALIDATED' } : prev));
+              }
             }}
           />
+
+          {/* Optional Governance Moderation Submission */}
+          {agent.status === 'VALIDATED' && (
+            <div className="p-5 rounded-3xl glass-panel border border-amber-500/30 bg-amber-500/5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-amber-500" />
+                  <span>Submit to Admin Governance Queue</span>
+                </h3>
+                <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                  Route this validated agent version for conflict-of-interest-protected administrative approval, or deploy directly below.
+                </p>
+                {reviewMessage && <p className="text-xs font-mono text-amber-600 dark:text-amber-400">{reviewMessage}</p>}
+              </div>
+              <button
+                type="button"
+                disabled={isSubmittingReview}
+                onClick={async () => {
+                  setIsSubmittingReview(true);
+                  setReviewMessage(null);
+                  try {
+                    const res = await api.submitAgentForReview(agentId);
+                    setAgent((prev: any) => (prev ? { ...prev, status: res.new_status } : prev));
+                    setReviewMessage('Submitted to Admin Moderation Queue (PENDING_REVIEW).');
+                  } catch (err: any) {
+                    setReviewMessage(err?.message || 'Could not submit for review.');
+                  } finally {
+                    setIsSubmittingReview(false);
+                  }
+                }}
+                className="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-mono font-bold text-xs shrink-0 disabled:opacity-50"
+              >
+                {isSubmittingReview ? 'Submitting...' : 'Submit to Admin Review'}
+              </button>
+            </div>
+          )}
+
+          {agent.status === 'PENDING_REVIEW' && (
+            <div className="p-5 rounded-3xl glass-panel border border-amber-500/30 bg-amber-500/5 space-y-1.5">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-amber-500" />
+                <span>Awaiting Independent Admin Approval (PENDING_REVIEW)</span>
+              </h3>
+              <p className="text-xs font-mono text-slate-600 dark:text-slate-400">
+                This agent is in the Admin Moderation Queue. An administrator (other than the agent owner) must approve it at{' '}
+                <Link href="/admin/moderation" className="underline font-bold text-amber-600 dark:text-amber-400">/admin/moderation</Link>{' '}
+                before it can be published on-chain.
+              </p>
+            </div>
+          )}
 
           {/* Stage 2: On-Chain Publish Button */}
           <OnChainPublishButton
             agentId={agentId}
             versionHash={agent.current_version?.version || 'v1.0.0'}
-            isValidated={isValidated}
+            isValidated={isValidated && ['VALIDATED', 'APPROVED', 'PAUSED', 'PUBLISHED'].includes(agent.status)}
             isAlreadyPublished={isPublished}
             existingTxHash={txHash || agent.current_version?.onchain_tx_hash}
             onPublished={(hash) => {

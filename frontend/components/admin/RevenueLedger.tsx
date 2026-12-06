@@ -55,8 +55,8 @@ export function RevenueLedger() {
       'Owner Address',
       'Gross Rental (INR)',
       'Gross Rental (USDC)',
-      '2% Treasury Fee (INR)',
-      '2% Treasury Fee (USDC)',
+      'Platform / Treasury Fee (INR)',
+      'Platform / Treasury Fee (USDC)',
       'Net Owner Payout (INR)',
       'Net Owner Payout (USDC)',
       'Date',
@@ -100,7 +100,7 @@ export function RevenueLedger() {
             Revenue & Platform Commission Ledger
           </h2>
           <p className="text-xs text-slate-600 dark:text-slate-400 font-mono mt-0.5">
-            Treasury reconciliation: 2% commission collected vs net owner payouts
+            Treasury reconciliation: protocol &amp; treasury fees collected vs net owner payouts
           </p>
           <div className="pt-1">
             <CurrencyDisclaimer />
@@ -188,9 +188,49 @@ export function RevenueLedger() {
       </div>
 
       {/* Ledger Table with INR Primary and USDC Supporting */}
-      <div className="rounded-3xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm dark:shadow-xl w-full max-w-full">
-        <div className="overflow-x-auto w-full max-w-full">
-          <table className="w-full text-left font-mono text-xs min-w-[700px]">
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm w-full max-w-full">
+        {/* Mobile Stacked Cards (<768px) */}
+        <div className="md:hidden divide-y divide-slate-200 dark:divide-slate-800">
+          {isLoading ? (
+            <div className="p-8 text-center font-mono text-xs text-slate-500 flex items-center justify-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin text-amber-500" />
+              <span>Loading real revenue settlements...</span>
+            </div>
+          ) : ledgerData.length === 0 ? (
+            <div className="p-8 text-center font-mono text-xs text-slate-500">
+              No completed revenue transactions recorded in database yet.
+            </div>
+          ) : (
+            ledgerData.map((row) => (
+              <div key={row.id} className="p-4 space-y-2 font-mono text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-indigo-600 dark:text-indigo-400">{row.id}</span>
+                  <span className="text-[11px] text-slate-500">{row.date}</span>
+                </div>
+                <div className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
+                  {row.workspaceId} • {row.renterEmail}
+                </div>
+                <div className="grid grid-cols-3 gap-2 pt-1 text-[11px]">
+                  <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-950/50">
+                    <div className="text-[10px] text-slate-500">Gross</div>
+                    <div className="font-bold text-slate-900 dark:text-white">{formatAsINR(row.grossRentalUSDC)}</div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-amber-50 dark:bg-amber-500/10">
+                    <div className="text-[10px] text-amber-700 dark:text-amber-400">10% Fee</div>
+                    <div className="font-bold text-amber-700 dark:text-amber-400">+{formatAsINR(row.treasuryFee2USDC, true)}</div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-500/10">
+                    <div className="text-[10px] text-emerald-700 dark:text-emerald-400">85% Payout</div>
+                    <div className="font-bold text-emerald-700 dark:text-emerald-400">{formatAsINR(row.netPayoutUSDC, true)}</div>
+                  </div>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto w-full max-w-full">
+          <table className="w-full text-left font-mono text-xs">
             <thead className="bg-slate-50 dark:bg-slate-900/80 text-slate-600 dark:text-slate-400 uppercase border-b border-slate-200 dark:border-slate-800">
               <tr>
                 <th className="p-4">Ledger ID</th>

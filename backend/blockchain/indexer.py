@@ -130,6 +130,54 @@ class BlockchainIndexerService:
                     escrow.refunded_at = utc_now()
                     await session.commit()
 
+        elif topic0.lower() == DISPUTE_RAISED_TOPIC.lower():
+            logger.info(f"[INDEXER] Event DisputeRaised observed in tx {hex_tx_hash} at block {block_number}")
+            if task_id_bytes:
+                stmt = select(Escrow).where(Escrow.escrow_identifier == task_id_bytes)
+                res = await session.execute(stmt)
+                escrow = res.scalar_one_or_none()
+                if escrow and escrow.status not in {"SETTLED", "REFUNDED", "DISPUTED"}:
+                    escrow.status = "DISPUTED"
+                    session.add(AuditLog(
+                        actor_id=escrow.buyer_id,
+                        action="ONCHAIN_DISPUTE_RAISED",
+                        resource_type="escrow",
+                        resource_id=escrow.id,
+                        details={"tx_hash": hex_tx_hash, "block_number": block_number},
+                    ))
+                    await session.commit()
+
+        elif topic0.lower() == DISPUTE_RESOLVED_TOPIC.lower():
+            logger.info(f"[INDEXER] Event DisputeResolved observed in tx {hex_tx_hash} at block {block_number}")
+            if task_id_bytes:
+                stmt = select(Escrow).where(Escrow.escrow_identifier == task_id_bytes)
+                res = await session.execute(stmt)
+                escrow = res.scalar_one_or_none()
+                raw_data = log.get("data")
+                hex_data = Web3.to_hex(raw_data) if isinstance(raw_data, bytes) else str(raw_data or "")
+                if escrow and escrow.status not in {"SETTLED", "REFUNDED"} and len(hex_data) >= 66:
+                    final_status_code = int(hex_data[2:66], 16)
+                    if final_status_code == 2:  # EscrowStatus.SETTLED
+                        escrow.status = "SETTLED"
+                        escrow.settlement_tx_hash = hex_tx_hash
+                        escrow.settlement_block_number = block_number
+                        escrow.settled_at = utc_now()
+                        await ledger_service.record_task_settlement(
+                            session=session,
+                            task_id=escrow.task_id,
+                            developer_id=escrow.agent_owner_id or "dev-system",
+                            gross_amount_usdc=escrow.amount_usdc,
+                            proof_hash=escrow.escrow_identifier or "dispute-resolved",
+                            agent_id=None,
+                        )
+                        await session.commit()
+                    elif final_status_code == 3:  # EscrowStatus.REFUNDED
+                        escrow.status = "REFUNDED"
+                        escrow.refund_tx_hash = hex_tx_hash
+                        escrow.refund_block_number = block_number
+                        escrow.refunded_at = utc_now()
+                        await session.commit()
+
     async def scan_blocks(self) -> None:
         """Scans block ranges with confirmation depth and reorg detection."""
         w3 = provider_service.get_w3()

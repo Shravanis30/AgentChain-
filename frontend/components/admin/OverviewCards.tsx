@@ -65,9 +65,9 @@ export function OverviewCards() {
       bgColor: 'bg-cyan-500/10 border-cyan-500/30',
     },
     {
-      title: '2% Treasury Fees',
+      title: 'Protocol & DAO Fees (15%)',
       value: formatAsINR(statsData?.treasury_fees_usdc ?? 0, true),
-      subtitle: `$${(statsData?.treasury_fees_usdc ?? 0).toFixed(2)} USDC Platform Commission`,
+      subtitle: `$${(statsData?.treasury_fees_usdc ?? 0).toFixed(2)} USDC (10% Stakers + 5% DAO)`,
       icon: DollarSign,
       color: 'text-amber-600 dark:text-amber-400',
       bgColor: 'bg-amber-500/10 border-amber-500/30',

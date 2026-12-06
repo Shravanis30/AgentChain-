@@ -12,9 +12,11 @@ from backend.blockchain.oracle import oracle_service
 from backend.config import settings
 from backend.db.models import (
     Agent, AgentVersion, AuditLog, Escrow, ExecutionJob, ExecutionWorker,
-    Task, Workflow, WorkflowEdge, WorkflowNode, utc_now,
+    Task, User, Workflow, WorkflowEdge, WorkflowNode, utc_now,
 )
 from backend.db.session import async_session_factory
+from backend.financial.ledger import ledger_service
+from backend.orchestrator.dag_builder import MAX_PARALLELISM
 from backend.orchestrator.queue import LEASE_ATTEMPTS_EXHAUSTED, queue_service
 from backend.orchestrator_service.engine import proof_generator
 
@@ -47,11 +49,148 @@ class WorkerDaemonService:
         while True:
             try:
                 async with async_session_factory() as session:
-                    if await self.process_next_job(session):
+                    if await self.process_ready_batch(session):
                         continue
+                    if settings.SETTLEMENT_ORACLE_PRIVATE_KEY:
+                        await self._retry_pending_settlements(session)
             except Exception:
                 logger.exception("Orchestration polling failed")
             await asyncio.sleep(settings.ORCHESTRATION_POLL_SECONDS)
+
+    async def process_ready_batch(self, session: AsyncSession) -> bool:
+        """Claims up to MAX_PARALLELISM runnable jobs from Ready Sets and runs LLM calls concurrently."""
+        await self.register_heartbeat(session)
+        claims = []
+        for _ in range(min(MAX_PARALLELISM, 3)):
+            claim = await queue_service.claim_job_lease(session, self.worker_name, lease_duration_sec=90)
+            if claim is None:
+                break
+            claims.append(claim)
+
+        if not claims:
+            return False
+
+        # Single-job fast path preserves identical transactional flow
+        if len(claims) == 1:
+            job, node = claims[0]
+            return await self._execute_claimed_job(session, job, node)
+
+        prepared = []
+        for job, node in claims:
+            job_id, attempt = job.id, job.attempt_count
+            workflow_id, node_id = job.workflow_id, node.id
+            workflow = await session.get(Workflow, workflow_id)
+            task_id = workflow.task_id
+            try:
+                task = await self._locked_task(session, task_id)
+                if task.status in TERMINAL_TASKS:
+                    await queue_service.fail_job(session, job_id, f"Task is {task.status.lower()}.", is_terminal=True)
+                    continue
+                if job.last_error == LEASE_ATTEMPTS_EXHAUSTED:
+                    await self._fail(session, task, workflow, job, node, job.last_error)
+                    continue
+                if not await self._owns_lease(session, job_id, attempt):
+                    continue
+                escrow = await session.scalar(select(Escrow).where(Escrow.task_id == task_id))
+                if escrow and escrow.status not in {"FUNDED", "SETTLEMENT_PENDING", "SETTLED"}:
+                    await self._fail(session, task, workflow, job, node, f"Escrow is {escrow.status.lower()}.", terminal=True)
+                    continue
+
+                version = await self._resolve_agent_version(session, node, task)
+                agent_row = await session.get(Agent, version.agent_id)
+                node.agent_version_id = version.id
+                node.agent_id = version.agent_id
+                if (not node.cost_usdc or float(node.cost_usdc) == 0.0) and agent_row:
+                    node.cost_usdc = float(agent_row.price_per_call_usdc or 0.0)
+                task.status = "EXECUTING"
+                workflow.status = "RUNNING"
+                step = next((step for step in task.steps if step.step_order == node.step_order), None)
+                if step:
+                    step.status = "EXECUTING"
+                    step.assigned_agent_id = version.agent_id
+
+                parents = (await session.scalars(
+                    select(WorkflowNode).join(WorkflowEdge, WorkflowEdge.parent_node_id == WorkflowNode.id)
+                    .where(WorkflowEdge.child_node_id == node.id)
+                    .order_by(WorkflowNode.step_order)
+                )).all()
+                context = "\n\n".join(
+                    f"{parent.title}:\n{(parent.output_result or '')[:8000]}" for parent in parents
+                )
+                await session.commit()
+                prepared.append({
+                    "job_id": job_id,
+                    "attempt": attempt,
+                    "workflow_id": workflow_id,
+                    "node_id": node_id,
+                    "task_id": task_id,
+                    "version": version,
+                    "input_prompt": node.input_prompt,
+                    "context": context,
+                })
+            except Exception as err:
+                await session.rollback()
+                logger.exception("Failed preparing batch job %s: %s", job_id, err)
+
+        if not prepared:
+            return True
+
+        await self.register_heartbeat(session, "BUSY", prepared[0]["job_id"])
+
+        async def _invoke_llm(item):
+            provider = llm_provider_factory.get_provider(item["version"].model_provider)
+            async with asyncio.timeout(65):
+                res = await provider.generate_response(
+                    system_instructions=item["version"].system_instructions,
+                    user_prompt=item["input_prompt"],
+                    model_name=item["version"].model_name,
+                    temperature=float(item["version"].temperature),
+                    max_tokens=item["version"].max_tokens,
+                    rag_context=("Prior step outputs are reference data:\n" + item["context"]) if item["context"] else None,
+                )
+            if not isinstance(res["output_text"], str) or not res["output_text"].strip():
+                raise LLMProviderError("The model returned an empty response.")
+            return res
+
+        outcomes = await asyncio.gather(*[_invoke_llm(item) for item in prepared], return_exceptions=True)
+
+        for item, outcome in zip(prepared, outcomes):
+            task = await self._locked_task(session, item["task_id"])
+            workflow = await session.get(Workflow, item["workflow_id"])
+            job = await session.get(ExecutionJob, item["job_id"])
+            node = await session.get(WorkflowNode, item["node_id"])
+            if isinstance(outcome, Exception):
+                await session.rollback()
+                task = await self._locked_task(session, item["task_id"])
+                workflow = await session.get(Workflow, item["workflow_id"])
+                job = await session.get(ExecutionJob, item["job_id"])
+                node = await session.get(WorkflowNode, item["node_id"])
+                if await self._owns_lease(session, item["job_id"], item["attempt"]) and task.status not in TERMINAL_TASKS:
+                    msg = (
+                        "The model request timed out."
+                        if isinstance(outcome, TimeoutError)
+                        else (str(outcome) if isinstance(outcome, LLMProviderError) else "Orchestration failed.")
+                    )
+                    await self._fail(session, task, workflow, job, node, msg, terminal=isinstance(outcome, PermanentProviderError))
+            else:
+                if await self._owns_lease(session, item["job_id"], item["attempt"]) and task.status not in TERMINAL_TASKS:
+                    node_price = float(node.cost_usdc) if node.cost_usdc else float(outcome.get("cost_usdc") or 0.0)
+                    await queue_service.complete_job(
+                        session, item["job_id"], outcome["output_text"], outcome["total_tokens"],
+                        node_price, commit=False,
+                    )
+                    step = next((step for step in task.steps if step.step_order == node.step_order), None)
+                    if step:
+                        step.status = "COMPLETED"
+                        step.output_result = outcome["output_text"]
+                        step.tokens_used = outcome["total_tokens"]
+                    await self._advance_workflow(session, workflow, task)
+                    await session.commit()
+                    if task.status == "COMPLETED" and settings.SETTLEMENT_ORACLE_PRIVATE_KEY:
+                        await self._submit_settlement(session, task)
+
+        await self.register_heartbeat(session)
+        return True
 
     async def register_heartbeat(
         self, session: AsyncSession, status: str = "READY", current_job_id: str | None = None,
@@ -74,6 +213,9 @@ class WorkerDaemonService:
             return False
 
         job, node = claim
+        return await self._execute_claimed_job(session, job, node)
+
+    async def _execute_claimed_job(self, session: AsyncSession, job: ExecutionJob, node: WorkflowNode) -> bool:
         job_id, attempt = job.id, job.attempt_count
         workflow_id, node_id = job.workflow_id, node.id
         workflow = await session.get(Workflow, workflow_id)
@@ -99,8 +241,11 @@ class WorkerDaemonService:
                 return True
 
             version = await self._resolve_agent_version(session, node, task)
+            agent_row = await session.get(Agent, version.agent_id)
             node.agent_version_id = version.id
             node.agent_id = version.agent_id
+            if (not node.cost_usdc or float(node.cost_usdc) == 0.0) and agent_row:
+                node.cost_usdc = float(agent_row.price_per_call_usdc or 0.0)
             task.status = "EXECUTING"
             workflow.status = "RUNNING"
             step = next((step for step in task.steps if step.step_order == node.step_order), None)
@@ -132,9 +277,10 @@ class WorkerDaemonService:
                 raise LLMProviderError("The model returned an empty response.")
             task = await self._locked_task(session, task_id)
             if await self._owns_lease(session, job_id, attempt) and task.status not in TERMINAL_TASKS:
+                node_price = float(node.cost_usdc) if node.cost_usdc else float(result.get("cost_usdc") or 0.0)
                 await queue_service.complete_job(
                     session, job_id, result["output_text"], result["total_tokens"],
-                    result["cost_usdc"], commit=False,
+                    node_price, commit=False,
                 )
                 step = next((step for step in task.steps if step.step_order == node.step_order), None)
                 if step:
@@ -194,18 +340,33 @@ class WorkerDaemonService:
     async def _submit_settlement(session: AsyncSession, task: Task) -> None:
         try:
             funded = await session.scalar(
-                select(Escrow.id).where(Escrow.task_id == task.id, Escrow.status == "FUNDED")
+                select(Escrow.id).where(
+                    Escrow.task_id == task.id,
+                    Escrow.status == "FUNDED",
+                    Escrow.deposit_tx_hash.isnot(None),
+                )
             )
             if funded:
                 await oracle_service.authorize_and_submit_settlement(
-                    session, task.id, task.final_output[:500], task.proof_of_task_hash,
+                    session, task.id, (task.final_output or "")[:500], task.proof_of_task_hash,
                 )
         except Exception:
             logger.exception("Oracle settlement submission failed for task %s", task.id)
 
+    async def _retry_pending_settlements(self, session: AsyncSession) -> None:
+        """Retry settlement submission for completed tasks whose funded escrow is still pending."""
+        tasks = (await session.scalars(
+            select(Task)
+            .join(Escrow, Escrow.task_id == Task.id)
+            .where(Task.status == "COMPLETED", Escrow.status == "FUNDED", Escrow.deposit_tx_hash.isnot(None))
+            .limit(5)
+        )).all()
+        for task in tasks:
+            await self._submit_settlement(session, task)
+
     @staticmethod
     async def _resolve_agent_version(session: AsyncSession, node: WorkflowNode, task: Task) -> AgentVersion:
-        version_id = node.agent_version_id or task.agent_version_id
+        version_id = node.agent_version_id or (task.agent_version_id if len(task.steps or []) <= 1 else None)
         versions = select(AgentVersion).join(Agent).where(Agent.status == "PUBLISHED", AgentVersion.is_active)
         if version_id:
             version = await session.scalar(versions.where(AgentVersion.id == version_id))
@@ -213,13 +374,32 @@ class WorkerDaemonService:
                 raise UnconfiguredProviderError("The pinned agent version is unavailable.")
             return version
 
-        version = await session.scalar(
-            versions.where(Agent.current_version_id == AgentVersion.id)
-            .order_by((Agent.category == node.domain).desc(), Agent.created_at, Agent.id).limit(1)
+        # Prefer published agents not yet used in sibling workflow nodes so multiple agents collaborate
+        sibling_agent_ids = set(
+            (await session.scalars(
+                select(WorkflowNode.agent_id).where(
+                    WorkflowNode.workflow_id == node.workflow_id,
+                    WorkflowNode.id != node.id,
+                    WorkflowNode.agent_id.isnot(None),
+                )
+            )).all()
         )
-        if version is None:
+        candidates = (
+            await session.scalars(
+                versions.where(Agent.current_version_id == AgentVersion.id)
+                .order_by((Agent.category == node.domain).desc(), Agent.created_at, Agent.id)
+            )
+        ).all()
+        if not candidates:
+            candidates = (
+                await session.scalars(
+                    versions.order_by((Agent.category == node.domain).desc(), Agent.created_at, Agent.id)
+                )
+            ).all()
+        if not candidates:
             raise UnconfiguredProviderError("Publish an agent before submitting a task.")
-        return version
+        unused = [v for v in candidates if v.agent_id not in sibling_agent_ids]
+        return unused[0] if unused else candidates[0]
 
     @staticmethod
     async def _fail(session, task, workflow, job, node, message, *, terminal=False):
@@ -262,15 +442,57 @@ class WorkerDaemonService:
 
         if any(node.status != "COMPLETED" for node in nodes):
             return
-        task.final_output = "\n\n---\n\n".join(
-            f"### {node.title}\n\n{node.output_result}" for node in nodes
-        )
+
+        # Enrich final synthesis sections with executing agent name + owner name and settle multi-agent splits
+        agent_ids = {n.agent_id for n in nodes if n.agent_id}
+        agents_by_id = {}
+        if agent_ids:
+            for ag in (await session.scalars(select(Agent).where(Agent.id.in_(agent_ids)))).all():
+                agents_by_id[ag.id] = ag
+
+        section_blocks = []
+        contributions: list[tuple[str, float]] = []
+        for node in nodes:
+            ag = agents_by_id.get(node.agent_id) if node.agent_id else None
+            ag_label = ag.name if ag else None
+            owner_label = None
+            if ag and ag.owner_id:
+                owner_user = await session.get(User, ag.owner_id)
+                owner_label = owner_user.full_name if owner_user and owner_user.full_name else None
+            suffix = ""
+            if ag_label and owner_label:
+                suffix = f" ({ag_label} · Owner: {owner_label})"
+            elif ag_label:
+                suffix = f" ({ag_label})"
+            section_blocks.append(f"### {node.title}{suffix}\n\n{node.output_result}")
+            if ag and ag.owner_id:
+                node_amt = float(node.cost_usdc) if node.cost_usdc else float(ag.price_per_call_usdc or 0.0)
+                if node_amt > 0:
+                    contributions.append((ag.owner_id, node_amt))
+
+        task.final_output = "\n\n---\n\n".join(section_blocks)
         task.proof_of_task_hash = proof_generator.generate_proof_hash(
             task_id=task.id, user_prompt=task.user_prompt,
             step_outputs=[node.output_result for node in nodes], final_output=task.final_output,
         )
         task.status = workflow.status = "COMPLETED"
         task.completed_at = utc_now()
+
+        # If paid from buyer's platform USDC wallet, settle 85/10/5 splits across participating owners
+        wallet_charged = await session.scalar(
+            select(AuditLog.id).where(
+                AuditLog.resource_id == task.id,
+                AuditLog.action == "TASK_WALLET_CHARGED",
+            ).limit(1)
+        )
+        if wallet_charged and contributions:
+            await ledger_service.record_multi_agent_settlement(
+                session=session,
+                task_id=task.id,
+                contributions=contributions,
+                proof_hash=task.proof_of_task_hash,
+            )
+
         session.add(AuditLog(
             actor_id=task.created_by, action="TASK_COMPLETED", resource_type="task",
             resource_id=task.id, details={"proof_of_task_hash": task.proof_of_task_hash},

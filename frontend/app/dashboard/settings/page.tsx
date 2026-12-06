@@ -3,7 +3,11 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useAuth } from '@/hooks/useAuth';
-import { useAccount } from 'wagmi';
+import { useAccount, useChainId, useSignMessage } from 'wagmi';
+import { useConnectModal } from '@rainbow-me/rainbowkit';
+import { SiweMessage } from 'siwe';
+import { api } from '@/lib/api-client';
+import { settlementChain } from '@/lib/wagmi-config';
 import {
   User,
   Wallet,
@@ -20,8 +24,12 @@ import {
 } from 'lucide-react';
 
 export default function SettingsPage() {
-  const { user, updateProfileName } = useAuth();
-  const { address } = useAccount();
+  const { user, updateProfileName, refreshUser } = useAuth();
+  const { address, isConnected } = useAccount();
+  const chainId = useChainId();
+  const { signMessageAsync } = useSignMessage();
+  const { openConnectModal } = useConnectModal();
+  const [isLinkingWallet, setIsLinkingWallet] = useState<boolean>(false);
 
   const [fullName, setFullName] = useState<string>('');
   const [isSaving, setIsSaving] = useState<boolean>(false);
@@ -34,6 +42,47 @@ export default function SettingsPage() {
     user?.wallets?.[0]?.address ||
     (user?.email?.startsWith('0x') ? user.email : null) ||
     'Not Connected';
+  const isConnectedWalletLinked = Boolean(
+    address && user?.wallets?.some((w) => w.address.toLowerCase() === address.toLowerCase())
+  );
+
+  const handleLinkConnectedWallet = async () => {
+    if (!address) {
+      openConnectModal?.();
+      return;
+    }
+    setIsLinkingWallet(true);
+    setError(null);
+    try {
+      const targetChain = chainId || settlementChain.id;
+      const { nonce } = await api.getSIWENonce(address);
+      const domain = typeof window !== 'undefined' ? window.location.host : 'localhost:3001';
+      const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3001';
+      const siweMessage = new SiweMessage({
+        domain,
+        address,
+        statement: 'Link this Ethereum wallet to your AgentChain account.',
+        uri: origin,
+        version: '1',
+        chainId: targetChain,
+        nonce,
+      }).prepareMessage();
+      const signature = await signMessageAsync({ message: siweMessage });
+      await api.linkWallet({
+        wallet_address: address,
+        message: siweMessage,
+        signature,
+        chain_id: targetChain,
+      });
+      await refreshUser();
+      setSuccess(true);
+      setTimeout(() => setSuccess(false), 4000);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to link connected wallet.');
+    } finally {
+      setIsLinkingWallet(false);
+    }
+  };
 
   useEffect(() => {
     if (user?.full_name) {
@@ -209,6 +258,25 @@ export default function SettingsPage() {
               )}
             </button>
           </div>
+          {!isConnected && user?.wallets?.length === 0 && (
+            <button
+              type="button"
+              onClick={() => openConnectModal?.()}
+              className="mt-2 px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-mono text-xs font-bold"
+            >
+              Connect Web3 Wallet
+            </button>
+          )}
+          {isConnected && !isConnectedWalletLinked && (
+            <button
+              type="button"
+              disabled={isLinkingWallet}
+              onClick={handleLinkConnectedWallet}
+              className="mt-2 px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-mono text-xs font-bold disabled:opacity-50"
+            >
+              {isLinkingWallet ? 'Verifying Signature...' : 'Link Connected Wallet to Account'}
+            </button>
+          )}
         </div>
 
         <div className="p-4 rounded-2xl bg-amber-500/5 border border-amber-500/20 text-slate-600 dark:text-slate-400 font-mono text-xs space-y-1">

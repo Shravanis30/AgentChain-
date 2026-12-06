@@ -26,7 +26,7 @@ import {
   Globe,
   Radio,
 } from 'lucide-react';
-import { AgentItem, api } from '@/lib/api-client';
+import { AgentItem, api, WS_BASE_URL } from '@/lib/api-client';
 import { useINR, formatINR } from '@/lib/currency';
 import { CurrencyDisclaimer } from '@/components/common/CurrencyDisclaimer';
 
@@ -84,24 +84,19 @@ export function DeployForm({ onDeployed }: DeployFormProps) {
 
   const loadAgents = async () => {
     try {
-      const [myAgents, publicAgents] = await Promise.all([
-        api.getMyAgents(),
-        api.getAgents(),
-      ]);
-
-      const combined = [...(myAgents || []), ...(publicAgents || [])];
-      const uniqueAgents = Array.from(
-        new Map(combined.map((ag) => [ag.id, ag])).values()
+      const myAgents = await api.getMyAgents();
+      const ownedAgents = Array.from(
+        new Map((myAgents || []).map((ag) => [ag.id, ag])).values()
       );
 
-      setAgents(uniqueAgents);
-      if (uniqueAgents.length > 0 && !selectedAgentId) {
-        setSelectedAgentId(uniqueAgents[0].id);
+      setAgents(ownedAgents);
+      if (ownedAgents.length > 0 && !selectedAgentId) {
+        setSelectedAgentId(ownedAgents[0].id);
       }
 
       const statusMap: Record<string, any> = {};
       await Promise.all(
-        uniqueAgents.map(async (ag) => {
+        ownedAgents.map(async (ag) => {
           if (ag.current_version_id) {
             try {
               const b = await api.getBuildStatus(ag.id, ag.current_version_id);
@@ -205,9 +200,9 @@ export function DeployForm({ onDeployed }: DeployFormProps) {
   }, [terminalLogs]);
 
   // WebSocket Live Build/Deploy Stream Handler
-  const connectLiveStream = (versionId: string, wsId?: string) => {
+  const connectLiveStream = (versionId: string, wsId?: string, agentId?: string) => {
     setDeploymentVersionId(versionId);
-    const wsUrl = `ws://localhost:8000/api/v1/ws/builds/${versionId}`;
+    const wsUrl = `${WS_BASE_URL}/api/v1/ws/builds/${versionId}`;
     let socket: WebSocket | null = null;
 
     try {
@@ -236,9 +231,26 @@ export function DeployForm({ onDeployed }: DeployFormProps) {
       // WebSocket fallback polling
     }
 
-    // Polling fallback to guarantee state synchronization
+    // Polling fallback to guarantee state synchronization (success, error, and logs)
     const pollInterval = setInterval(async () => {
       try {
+        if (agentId && versionId) {
+          try {
+            const buildInfo = await api.getBuildStatus(agentId, versionId);
+            if (buildInfo?.build_log) {
+              setTerminalLogs(buildInfo.build_log);
+            }
+            if (buildInfo?.status === 'FAILED' || buildInfo?.status === 'BLOCKED_SECRET') {
+              setDeployError(`Build failed (${buildInfo.build_strategy || buildInfo.status}). Check deployment logs below.`);
+              setIsDeploying(false);
+              clearInterval(pollInterval);
+              socket?.close();
+              return;
+            }
+          } catch {
+            // build record may not be created yet during initial seconds
+          }
+        }
         if (wsId) {
           const wsInfo = await api.getWorkspace(wsId);
           if (wsInfo && wsInfo.status === 'RUNNING') {
@@ -247,6 +259,13 @@ export function DeployForm({ onDeployed }: DeployFormProps) {
             setIsDeploying(false);
             setDeployedWorkspace((prev: any) => ({ ...prev, ...wsInfo }));
             clearInterval(pollInterval);
+            socket?.close();
+          } else if (wsInfo && wsInfo.status === 'ERROR') {
+            setDeployedWorkspace((prev: any) => ({ ...prev, ...wsInfo }));
+            setDeployError('Workspace container build failed. Check deployment-pipeline.log for details.');
+            setIsDeploying(false);
+            clearInterval(pollInterval);
+            socket?.close();
           }
         }
       } catch {
@@ -301,7 +320,7 @@ export function DeployForm({ onDeployed }: DeployFormProps) {
       const versionId = agentDetail?.current_version_id || agentDetail?.current_version?.id;
 
       if (versionId) {
-        connectLiveStream(versionId, res.id);
+        connectLiveStream(versionId, res.id, res.agent_id);
       } else {
         setIsLive(true);
         setDeployStep(5);
@@ -930,7 +949,7 @@ export function DeployForm({ onDeployed }: DeployFormProps) {
               ) : (
                 agents.map((ag) => (
                   <option key={ag.id} value={ag.id}>
-                    {ag.name} ({ag.current_version || 'v1.0.0'}) • {ag.category}
+                    {ag.name} ({ag.current_version || 'v1.0.0'}) • {ag.status} • {ag.category}
                   </option>
                 ))
               )}

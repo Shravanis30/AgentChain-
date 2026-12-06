@@ -49,8 +49,8 @@ ROLE_PERMISSIONS_MAP = {
         "task:read", "admin:agents", "admin:disputes"
     ],
     "AGENT_OWNER": [
-        "agent:create", "agent:read", "agent:update", "agent:publish",
-        "task:create", "task:read",
+        "agent:create", "agent:read", "agent:update", "agent:publish", "agent:delete",
+        "task:create", "task:read", "task:cancel",
         "wallet:read", "wallet:link", "transaction:read", "withdrawal:create", "withdrawal:read"
     ],
     "USER": [

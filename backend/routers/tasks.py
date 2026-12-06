@@ -1,4 +1,4 @@
-from typing import Literal, Optional
+from typing import List, Literal, Optional
 from decimal import Decimal
 from web3 import Web3
 
@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import selectinload
 
 from backend.db.session import get_db
 from backend.db.models import (
@@ -15,6 +16,7 @@ from backend.db.models import (
 )
 from backend.auth_service.rbac import get_current_user, require_permission, assert_task_ownership
 from backend.blockchain.transaction_service import transaction_service
+from backend.financial.ledger import ledger_service
 from backend.orchestrator.dag_builder import dag_builder
 from backend.orchestrator.queue import queue_service
 from backend.orchestrator.worker import TERMINAL_TASKS
@@ -27,6 +29,8 @@ class SubmitTaskSchema(BaseModel):
     budget_usdc: float = Field(default=1.0, ge=0.01, le=1000.0)
     project_id: Optional[str] = None
     agent_version_id: Optional[str] = None
+    agent_version_ids: Optional[List[str]] = None
+    charge_wallet: bool = False
     idempotency_key: Optional[str] = Field(default=None, max_length=100)
     escrow_client_wallet: Optional[str] = Field(default=None, max_length=42)
     workflow_mode: Literal["sequential", "single", "parallel", "fork_join"] = "sequential"
@@ -111,16 +115,66 @@ async def submit_multi_agent_task(
     edges_data = dag["edges"]
     dependent_nodes = {edge["child_node_id"] for edge in edges_data}
 
+    # Resolve participating agent + active version per DAG node upfront
+    pub_rows = (
+        await session.execute(
+            select(Agent, AgentVersion)
+            .join(AgentVersion, AgentVersion.agent_id == Agent.id)
+            .where(Agent.status == "PUBLISHED", AgentVersion.is_active)
+            .order_by((Agent.current_version_id == AgentVersion.id).desc(), Agent.created_at.asc(), Agent.id.asc())
+        )
+    ).all()
+    pair_by_version = {ver.id: (ag, ver) for ag, ver in pub_rows}
+    # Keep at most one canonical active version per published agent for distinct multi-agent collaboration
+    canonical_pairs = []
+    seen_agent_ids = set()
+    for ag, ver in pub_rows:
+        if ag.id not in seen_agent_ids:
+            seen_agent_ids.add(ag.id)
+            canonical_pairs.append((ag, ver))
+
+    assigned_pairs: List[Optional[tuple[Agent, AgentVersion]]] = []
+    requested_multi_ids = [vid for vid in (req.agent_version_ids or []) if vid]
+
+    if requested_multi_ids:
+        selected_pairs = [pair_by_version.get(vid) for vid in requested_multi_ids if pair_by_version.get(vid) is not None]
+        if len(selected_pairs) != len(requested_multi_ids):
+            raise HTTPException(status_code=422, detail="One or more selected agent versions are unavailable or unpublished.")
+        for idx, _node in enumerate(nodes_data):
+            assigned_pairs.append(selected_pairs[idx % len(selected_pairs)])
+    elif req.agent_version_id:
+        pinned = pair_by_version.get(req.agent_version_id)
+        for _node in nodes_data:
+            assigned_pairs.append(pinned)
+    else:
+        # Auto-route across distinct published specialists matching node domains
+        used_agents = set()
+        for node in nodes_data:
+            unused = [p for p in canonical_pairs if p[0].id not in used_agents]
+            pool = unused if unused else canonical_pairs
+            best = next((p for p in pool if p[0].category == node["domain"]), None) or (pool[0] if pool else None)
+            if best:
+                used_agents.add(best[0].id)
+            assigned_pairs.append(best)
+
+    node_costs = [round(float(pair[0].price_per_call_usdc or 0.0), 6) if pair else 0.0 for pair in assigned_pairs]
+    computed_total_usdc = round(sum(node_costs), 6)
+    effective_budget = computed_total_usdc if (req.charge_wallet and computed_total_usdc > 0) else req.budget_usdc
+
     escrow = await _prepare_escrow(session, req, user_id) if req.escrow_client_wallet else None
 
     # 3. Create Task in QUEUED state
+    primary_version_id = (
+        req.agent_version_id
+        or (assigned_pairs[0][1].id if assigned_pairs and assigned_pairs[0] else None)
+    )
     task = Task(
         title=req.title,
         user_prompt=req.user_prompt,
         created_by=user_id,
         project_id=req.project_id,
-        agent_version_id=req.agent_version_id,
-        budget_usdc=req.budget_usdc,
+        agent_version_id=primary_version_id,
+        budget_usdc=effective_budget,
         idempotency_key=effective_idempotency,
         status="QUEUED"
     )
@@ -133,6 +187,29 @@ async def submit_multi_agent_task(
         if existing_task:
             return _existing_task_response(existing_task, user_id)
         raise HTTPException(status_code=409, detail="Task references are invalid or no longer available.") from None
+
+    if req.charge_wallet and not req.escrow_client_wallet and computed_total_usdc > 0:
+        try:
+            await ledger_service.debit_buyer_balance(
+                session=session,
+                user_id=user_id,
+                amount_usdc=computed_total_usdc,
+                reference_id=f"dag-debit:{task.id}",
+                description=f"Multi-agent DAG escrow debit ({len(nodes_data)} steps): {req.title}",
+            )
+        except ValueError as exc:
+            await session.rollback()
+            raise HTTPException(status_code=402, detail=str(exc)) from None
+        session.add(AuditLog(
+            actor_id=user_id,
+            action="TASK_WALLET_CHARGED",
+            resource_type="task",
+            resource_id=task.id,
+            details={
+                "amount_usdc": computed_total_usdc,
+                "participating_agents": [pair[0].name for pair in assigned_pairs if pair],
+            },
+        ))
 
     if escrow:
         escrow.task_id = task.id
@@ -150,12 +227,16 @@ async def submit_multi_agent_task(
     await session.flush()
 
     node_map = {}
-    for n in nodes_data:
+    for idx, n in enumerate(nodes_data):
+        pair = assigned_pairs[idx] if idx < len(assigned_pairs) else None
+        node_cost = node_costs[idx] if idx < len(node_costs) else 0.0
         wf_node = WorkflowNode(
             workflow_id=workflow.id,
             step_order=n["step_order"],
             domain=n["domain"],
-            agent_version_id=req.agent_version_id,
+            agent_id=pair[0].id if pair else None,
+            agent_version_id=pair[1].id if pair else req.agent_version_id,
+            cost_usdc=node_cost,
             title=n["title"],
             input_prompt=n["input_prompt"],
             status="PENDING" if n["id"] in dependent_nodes else "QUEUED"
@@ -168,6 +249,7 @@ async def submit_multi_agent_task(
         ts = TaskStep(
             task_id=task.id,
             step_order=n["step_order"],
+            assigned_agent_id=pair[0].id if pair else None,
             title=n["title"],
             domain=n["domain"],
             input_prompt=n["input_prompt"],
@@ -206,6 +288,7 @@ async def submit_multi_agent_task(
         "current_status": task.status,
         "workflow_id": workflow.id,
         "total_nodes": len(nodes_data),
+        "budget_usdc": float(task.budget_usdc),
         "is_duplicate": False,
         "escrow": _escrow_response(escrow) if escrow else None
     }
@@ -260,20 +343,28 @@ async def cancel_task(
 
 @router.get("/my")
 async def list_my_tasks(
+    agent_id: Optional[str] = None,
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db)
 ):
-    """Lists tasks submitted by current user."""
-    stmt = select(Task).where(Task.created_by == user.id).order_by(Task.created_at.desc())
+    """Lists tasks submitted by current user, optionally filtered by agent_id."""
+    stmt = select(Task).where(Task.created_by == user.id)
+    if agent_id:
+        stmt = stmt.join(AgentVersion, AgentVersion.id == Task.agent_version_id).where(AgentVersion.agent_id == agent_id)
+    stmt = stmt.order_by(Task.created_at.desc())
     res = await session.execute(stmt)
     tasks = res.scalars().all()
     return [
         {
             "id": t.id,
             "title": t.title,
+            "user_prompt": t.user_prompt,
             "status": t.status,
             "budget_usdc": float(t.budget_usdc),
+            "agent_version_id": t.agent_version_id,
             "proof_of_task_hash": t.proof_of_task_hash,
+            "final_output": t.final_output,
+            "error_message": t.error_message,
             "steps_count": len(t.steps),
             "created_at": t.created_at.isoformat(),
             "completed_at": t.completed_at.isoformat() if t.completed_at else None
@@ -305,10 +396,58 @@ async def get_task_details(
     order_by_node = {
         node.id: node.step_order for workflow in task.workflows for node in workflow.nodes
     }
+    node_by_order = {
+        node.step_order: node for workflow in task.workflows for node in workflow.nodes
+    }
+    agent_ids = {
+        s.assigned_agent_id for s in task.steps if s.assigned_agent_id
+    } | {
+        node.agent_id for node in node_by_order.values() if node.agent_id
+    }
+    agents_by_id = {}
+    if agent_ids:
+        ag_rows = (
+            await session.execute(
+                select(Agent)
+                .options(selectinload(Agent.owner).selectinload(User.wallets))
+                .where(Agent.id.in_(agent_ids))
+            )
+        ).scalars().all()
+        agents_by_id = {ag.id: ag for ag in ag_rows}
+
     dependencies = {}
     for edge in edges:
         child_order = order_by_node[edge.child_node_id]
         dependencies.setdefault(child_order, []).append(order_by_node[edge.parent_node_id])
+
+    steps_payload = []
+    for s in task.steps:
+        wf_node = node_by_order.get(s.step_order)
+        eff_agent_id = s.assigned_agent_id or (wf_node.agent_id if wf_node else None)
+        ag_obj = agents_by_id.get(eff_agent_id) if eff_agent_id else None
+        owner_name = None
+        if ag_obj and ag_obj.owner:
+            w = next((wl.address for wl in (ag_obj.owner.wallets or []) if wl.is_primary), None) or (
+                ag_obj.owner.wallets[0].address if ag_obj.owner.wallets else None
+            )
+            owner_name = (ag_obj.owner.full_name or "").strip() or (
+                f"User {w[:6]}...{w[-4:]}" if w else ag_obj.owner.email
+            )
+        steps_payload.append({
+            "id": s.id,
+            "step_order": s.step_order,
+            "domain": s.domain,
+            "depends_on": sorted(dependencies.get(s.step_order, [])),
+            "title": s.title,
+            "status": s.status,
+            "agent_id": eff_agent_id,
+            "agent_name": ag_obj.name if ag_obj else None,
+            "owner_name": owner_name,
+            "cost_usdc": float(wf_node.cost_usdc) if wf_node and wf_node.cost_usdc else (float(ag_obj.price_per_call_usdc) if ag_obj else 0.0),
+            "output_result": s.output_result,
+            "tokens_used": s.tokens_used,
+            "latency_ms": s.latency_ms
+        })
 
     return {
         "id": task.id,
@@ -320,20 +459,7 @@ async def get_task_details(
         "final_output": task.final_output,
         "error_message": task.error_message,
         "escrow": _escrow_response(task.escrows[0]) if task.escrows else None,
-        "steps": [
-            {
-                "id": s.id,
-                "step_order": s.step_order,
-                "domain": s.domain,
-                "depends_on": sorted(dependencies.get(s.step_order, [])),
-                "title": s.title,
-                "status": s.status,
-                "output_result": s.output_result,
-                "tokens_used": s.tokens_used,
-                "latency_ms": s.latency_ms
-            }
-            for s in task.steps
-        ],
+        "steps": steps_payload,
         "created_at": task.created_at.isoformat(),
         "completed_at": task.completed_at.isoformat() if task.completed_at else None
     }
