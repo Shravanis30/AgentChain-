@@ -122,3 +122,37 @@ async def test_repository_contents_uses_only_the_authorized_installation(monkeyp
                              params={"repository": allowed.full_name, "path": "README.md"})
         assert file.json() == {"path": "README.md", "text": "Hello"}
         assert len(seen) == 2
+
+
+@pytest.mark.asyncio
+async def test_github_callback_redirects_to_app_install_when_no_installations_exist(monkeypatch):
+    for setting, value in (
+        ("ENVIRONMENT", "development"), ("GITHUB_APP_ID", "7"), ("GITHUB_APP_SLUG", "agentchainapp"),
+        ("GITHUB_APP_CLIENT_ID", "fixture"), ("GITHUB_APP_CLIENT_SECRET", "fixture"),
+        ("GITHUB_APP_PRIVATE_KEY", "BEGIN fixture"), ("BACKEND_URL", "http://test"),
+    ):
+        monkeypatch.setattr(settings, setting, value)
+
+    async with async_session_factory() as session:
+        user = User(full_name="OAuth No Install")
+        session.add(user)
+        await session.flush()
+        user_id = user.id
+        await session.commit()
+
+    async def empty_installations(code, verifier, callback):
+        return []
+
+    monkeypatch.setattr(github, "personal_installations", empty_installations)
+    token = auth_service.create_access_token(user_id)
+    headers = {"Authorization": f"Bearer {token}"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as browser:
+        res = await browser.get("/api/v1/github/install", headers=headers)
+        assert res.status_code == 200
+        state = parse_qs(urlsplit(res.json()["install_url"]).query)["state"][0]
+
+        cb = await browser.get("/api/v1/github/callback", params={"code": "ok-code", "state": state})
+        assert cb.status_code in (302, 307)
+        location = cb.headers["location"]
+        assert location.startswith("https://github.com/apps/agentchainapp/installations/new?")
+        assert "state=" in location

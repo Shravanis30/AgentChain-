@@ -79,7 +79,10 @@ function ConnectedAccountsContent() {
         } else if (errorParam === 'missing_params') {
           setError('GitHub connection failed, please try again (missing authorization parameters).');
         } else if (errorParam === 'missing_installation_id') {
-          setError('GitHub connection failed, please try again (no GitHub App installation detected).');
+          const slug = process.env.NEXT_PUBLIC_GITHUB_APP_SLUG || 'agentchainapp';
+          setError(
+            `GitHub OAuth succeeded, but the GitHub App is not installed on any repository yet. Install it at https://github.com/apps/${slug}/installations/new and then click Connect GitHub App (OAuth).`
+          );
         } else if (errorParam === 'access_denied') {
           setError('GitHub connection failed: access was denied on GitHub. Please try again.');
         } else {

@@ -225,6 +225,21 @@ async def github_app_callback(
     except (httpx.HTTPError, ValueError, KeyError):
         return redirect(path, {"error": "authorization_failed"})
     if not owned:
+        if settings.GITHUB_APP_SLUG:
+            next_verifier = secrets.token_urlsafe(32)
+            next_challenge = github_app_auth.challenge(next_verifier)
+            next_state = github_app_auth.generate_state_token(user_id, path, next_challenge)
+            install_redirect = RedirectResponse(
+                f"https://github.com/apps/{quote(settings.GITHUB_APP_SLUG, safe='')}/installations/new?{urlencode({'state': next_state})}"
+            )
+            is_https = _callback_url().startswith("https://")
+            install_redirect.set_cookie(
+                _FLOW_COOKIE, next_verifier, max_age=FLOW_TTL, httponly=True,
+                samesite="none" if is_https else "lax",
+                secure=is_https, path="/api/v1/github/callback",
+            )
+            install_redirect.headers["Cache-Control"] = "no-store"
+            return install_redirect
         return redirect(path, {"error": "missing_installation_id"})
 
     for entry in owned:
