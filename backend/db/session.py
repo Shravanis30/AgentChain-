@@ -1,4 +1,5 @@
 from typing import AsyncGenerator
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from backend.config import settings
 from backend.db.models import Base
@@ -34,6 +35,25 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
             await session.close()
 
 async def init_db() -> None:
-    """Initialize database tables (useful for development/testing environments)."""
+    """Initialize database tables and run lightweight idempotent schema upgrades."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        if conn.dialect.name == "postgresql":
+            await conn.execute(text(
+                """
+                DO $$
+                BEGIN
+                    IF EXISTS (
+                        SELECT 1
+                        FROM information_schema.columns
+                        WHERE table_name = 'ledger_entries'
+                          AND column_name = 'reference_id'
+                          AND character_maximum_length IS NOT NULL
+                          AND character_maximum_length < 128
+                    ) THEN
+                        ALTER TABLE ledger_entries ALTER COLUMN reference_id TYPE VARCHAR(128);
+                    END IF;
+                END
+                $$;
+                """
+            ))

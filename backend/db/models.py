@@ -586,7 +586,7 @@ class LedgerEntry(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     account_id: Mapped[str] = mapped_column(String(36), ForeignKey("ledger_accounts.id", ondelete="RESTRICT"), nullable=False)
-    reference_id: Mapped[str] = mapped_column(String(36), nullable=False) # Task ID, Escrow ID, or Withdrawal ID
+    reference_id: Mapped[str] = mapped_column(String(128), nullable=False) # Task ID, composite reference, or Withdrawal ID
     entry_type: Mapped[str] = mapped_column(String(50), nullable=False) # CREDIT, DEBIT
     amount: Mapped[float] = mapped_column(Numeric(18, 6), nullable=False)
     balance_after: Mapped[float] = mapped_column(Numeric(18, 6), nullable=False)

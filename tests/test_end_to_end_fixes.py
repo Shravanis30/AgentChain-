@@ -743,3 +743,7 @@ async def test_demo_topup_respects_production_opt_in_flag(client_and_session, mo
     allowed = await client.post("/api/v1/financial/topup", headers=headers, json={"amount_usdc": 25.0})
     assert allowed.status_code == 200
     assert allowed.json()["spending_balance_usdc"] == pytest.approx(25.0)
+
+    # Verify PostgreSQL-safe column length for composite reference_id strings (topup:uuid:hex, dag-settle:uuid)
+    from backend.db.models import LedgerEntry
+    assert LedgerEntry.__table__.c.reference_id.type.length >= 128
