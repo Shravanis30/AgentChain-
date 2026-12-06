@@ -72,7 +72,7 @@ async def topup_spending_balance(
     import uuid
     from backend.config import settings
 
-    if settings.ENVIRONMENT.lower() == "production":
+    if settings.ENVIRONMENT.lower() == "production" and not settings.ALLOW_DEMO_TOPUP:
         raise HTTPException(status_code=403, detail="Demo wallet top-up is disabled in production.")
 
     res = await ledger_service.credit_buyer_balance(

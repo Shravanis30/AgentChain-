@@ -37,8 +37,8 @@ export const wagmiConfig = getDefaultConfig({
   transports: {
     [foundry.id]: http(localRpcUrl),
     [polygonAmoy.id]: fallback([
-      http('https://rpc-amoy.polygon.technology'),
       http('https://polygon-amoy-bor-rpc.publicnode.com'),
+      http('https://polygon-amoy.gateway.tenderly.co'),
     ]),
     [polygon.id]: http('https://polygon-bor-rpc.publicnode.com'),
     [mainnet.id]: http('https://ethereum-rpc.publicnode.com'),

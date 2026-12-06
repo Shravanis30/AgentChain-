@@ -718,3 +718,28 @@ async def test_workspace_cloud_fallback_builds_and_runs_without_docker(client_an
     assert updated_ws.status == "RUNNING"
     assert updated_ws.docker_container_id.startswith("cloud-")
     assert callable(_orig_docker)
+
+
+@pytest.mark.asyncio
+async def test_demo_topup_respects_production_opt_in_flag(client_and_session, monkeypatch):
+    from backend.config import settings
+
+    client, _session = client_and_session
+    reg = await client.post("/api/v1/auth/register", json={
+        "email": "topupguard@example.com",
+        "password": "StrongPassword123!",
+        "full_name": "Topup Guard User",
+        "role": "AGENT_OWNER",
+    })
+    assert reg.status_code == 200
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "ALLOW_DEMO_TOPUP", False)
+    blocked = await client.post("/api/v1/financial/topup", headers=headers, json={"amount_usdc": 25.0})
+    assert blocked.status_code == 403
+
+    monkeypatch.setattr(settings, "ALLOW_DEMO_TOPUP", True)
+    allowed = await client.post("/api/v1/financial/topup", headers=headers, json={"amount_usdc": 25.0})
+    assert allowed.status_code == 200
+    assert allowed.json()["spending_balance_usdc"] == pytest.approx(25.0)
