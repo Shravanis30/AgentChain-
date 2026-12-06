@@ -21,8 +21,12 @@ async def test_secret_scanner_detection():
 @pytest.mark.asyncio
 async def test_secret_scanner_clean_pass():
     """Test that clean code passes secret scanning without false positives."""
-    clean_code = "print('Hello AgentChain Workforce')"
-    findings = SecretScanner.scan_content("main.py", clean_code)
+    clean_code = """
+    print('Hello AgentChain Workforce')
+    url = 'https://example.com/articles/ask-for-financial-guidance-2015-2019'
+    slug = 'task-management-compliance-execution-workflow'
+    """
+    findings = SecretScanner.scan_content("evals/Simple QA Test Set.csv", clean_code)
     assert len(findings) == 0
 
 @pytest.mark.asyncio

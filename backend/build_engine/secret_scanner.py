@@ -7,8 +7,9 @@ logger = logging.getLogger("agentchain.secret_scanner")
 # Regex Patterns for Common High-Risk Secrets
 SECRET_PATTERNS: List[Tuple[str, str]] = [
     (r"AKIA[0-9A-Z]{16}", "AWS Access Key ID"),
-    (r"sk-(?!ant-)[a-zA-Z0-9_\-]{32,}", "OpenAI API Key"),
-    (r"sk-ant-[a-zA-Z0-9_\-]{32,}", "Anthropic API Key"),
+    (r"(?<![A-Za-z0-9_\-])sk-(?:proj|svcacct|admin|None)-[A-Za-z0-9_\-]{20,}", "OpenAI API Key"),
+    (r"(?<![A-Za-z0-9_\-])sk-(?!ant-|proj-|svcacct-|admin-)[A-Za-z0-9]{32,}", "OpenAI API Key"),
+    (r"(?<![A-Za-z0-9_\-])sk-ant-[a-zA-Z0-9_\-]{32,}", "Anthropic API Key"),
     (r"ghp_[a-zA-Z0-9]{36}", "GitHub Personal Access Token"),
     (r"gho_[a-zA-Z0-9]{36}", "GitHub OAuth Access Token"),
     (r"-----BEGIN (RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----", "Private Cryptographic Key"),
