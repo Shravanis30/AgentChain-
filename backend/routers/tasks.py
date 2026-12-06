@@ -20,7 +20,7 @@ from backend.blockchain.transaction_service import transaction_service
 from backend.financial.ledger import ledger_service
 from backend.orchestrator.dag_builder import dag_builder
 from backend.orchestrator.queue import queue_service
-from backend.orchestrator.worker import TERMINAL_TASKS
+from backend.orchestrator.worker import TERMINAL_TASKS, worker_daemon
 
 router = APIRouter(prefix="/api/v1/tasks", tags=["Durable AI Orchestration & Tasks"])
 
@@ -282,6 +282,8 @@ async def submit_multi_agent_task(
     )
     session.add(audit)
     await session.commit()
+    if not escrow:
+        worker_daemon.notify()
 
     return {
         "status": "success",
@@ -319,6 +321,8 @@ async def confirm_task_escrow(
 
     funded = await indexer_service.reconcile_created_escrow(session, escrow, tx_hash=req.tx_hash)
     await session.refresh(escrow)
+    if funded:
+        worker_daemon.notify()
     return {
         "status": "success",
         "funded": funded,

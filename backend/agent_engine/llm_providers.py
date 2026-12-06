@@ -91,7 +91,7 @@ class OpenAICompatibleProvider(LLMProvider):
         endpoint = f"{self.base_url.rstrip('/')}/chat/completions"
         try:
             import httpx
-            async with httpx.AsyncClient(timeout=60.0) as client:
+            async with httpx.AsyncClient(timeout=15.0) as client:
                 headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
                 if self.provider_id == "openrouter":
                     headers["HTTP-Referer"] = settings.FRONTEND_URL or "https://agent-chain-xi.vercel.app"
@@ -210,7 +210,7 @@ class AnthropicProvider(LLMProvider):
 
         try:
             import httpx
-            async with httpx.AsyncClient(timeout=60.0) as client:
+            async with httpx.AsyncClient(timeout=15.0) as client:
                 resp = await client.post(
                     "https://api.anthropic.com/v1/messages",
                     headers={
@@ -276,7 +276,7 @@ class OllamaProvider(LLMProvider):
             raise UnconfiguredProviderError(f"Use the installed local model {settings.OLLAMA_MODEL}.")
         prompt = f"{rag_context}\n\n{user_prompt}" if rag_context else user_prompt
         try:
-            async with httpx.AsyncClient(timeout=60, trust_env=False) as client:
+            async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
                 response = await client.post(f"{base_url}/api/chat", json={
                     "model": model_name,
                     "stream": False,
@@ -324,7 +324,7 @@ class GoogleProvider(LLMProvider):
         import httpx
         prompt = f"{rag_context}\n\n{user_prompt}" if rag_context else user_prompt
         try:
-            async with httpx.AsyncClient(timeout=60.0) as client:
+            async with httpx.AsyncClient(timeout=15.0) as client:
                 resp = await client.post(
                     f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent",
                     params={"key": self.api_key},

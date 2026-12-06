@@ -133,6 +133,12 @@ export default function AgentChatWorkspacePage() {
           createdAt: t.created_at,
         }));
       setTurns(hydrated);
+      const running = hydrated.find((t) =>
+        ['QUEUED', 'EXECUTING', 'RUNNING', 'VERIFYING', 'SETTLING'].includes(t.status)
+      );
+      if (running) {
+        setActiveTaskId((prev) => prev || running.id);
+      }
     } catch {
       setHistoryTasks([]);
     }
@@ -168,10 +174,12 @@ export default function AgentChatWorkspacePage() {
     if (!activeTaskId) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
+    let transientErrors = 0;
     const poll = async () => {
       try {
         const detail = await api.getTask(activeTaskId);
         if (!active) return;
+        transientErrors = 0;
         setTurns((prev) =>
           prev.map((turn) =>
             turn.id === detail.id
@@ -193,9 +201,14 @@ export default function AgentChatWorkspacePage() {
           void loadSubscription();
           return;
         }
-        timer = setTimeout(poll, 1200);
+        timer = setTimeout(poll, 1000);
       } catch (err) {
         if (!active) return;
+        transientErrors += 1;
+        if (transientErrors < 12) {
+          timer = setTimeout(poll, 2000);
+          return;
+        }
         setIsSending(false);
         setActiveTaskId(null);
         setStatusBanner(err instanceof Error ? err.message : 'Unable to poll task status.');

@@ -33,8 +33,16 @@ class WorkerDaemonService:
         self.worker_name = worker_name or f"orchestrator-{uuid4().hex}"
         self._loop: asyncio.Task | None = None
         self._last_escrow_reconcile_at: float = 0.0
+        self._wake_event: Optional[asyncio.Event] = None
+
+    def notify(self) -> None:
+        """Wakes the worker loop immediately when a runnable job or funded escrow is committed."""
+        if self._wake_event is not None:
+            self._wake_event.set()
 
     async def start(self) -> None:
+        if self._wake_event is None:
+            self._wake_event = asyncio.Event()
         if self._loop is None:
             self._loop = asyncio.create_task(self._poll(), name=self.worker_name)
 
@@ -86,7 +94,16 @@ class WorkerDaemonService:
                         await self._retry_pending_settlements(session)
             except Exception:
                 logger.exception("Orchestration polling failed")
-            await asyncio.sleep(settings.ORCHESTRATION_POLL_SECONDS)
+            if self._wake_event is not None:
+                self._wake_event.clear()
+                try:
+                    await asyncio.wait_for(
+                        self._wake_event.wait(), timeout=settings.ORCHESTRATION_POLL_SECONDS
+                    )
+                except asyncio.TimeoutError:
+                    pass
+            else:
+                await asyncio.sleep(settings.ORCHESTRATION_POLL_SECONDS)
 
     async def process_ready_batch(self, session: AsyncSession) -> bool:
         """Claims up to MAX_PARALLELISM runnable jobs from Ready Sets and runs LLM calls concurrently."""

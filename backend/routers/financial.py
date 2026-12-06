@@ -190,11 +190,26 @@ async def release_locked_escrow_to_owner(
             if oracle_acct is not None:
                 onchain = await escrow_client.get_escrow_details(escrow.escrow_identifier)
                 if onchain.get("status") == "LOCKED":
+                    contract = escrow_client.get_escrow_contract()
+                    onchain_oracle = (await contract.functions.settlementOracle().call()).lower()
+                    onchain_owner = (await contract.functions.owner().call()).lower()
+                    if oracle_acct.address.lower() not in {onchain_oracle, onchain_owner}:
+                        raise HTTPException(
+                            status_code=409,
+                            detail=(
+                                f"Configured SETTLEMENT_ORACLE_PRIVATE_KEY ({oracle_acct.address}) is not authorized "
+                                f"on marketplace contract {escrow_client.escrow_address} "
+                                f"(expected {onchain_oracle} or owner {onchain_owner}). "
+                                "Update SETTLEMENT_ORACLE_PRIVATE_KEY on Render to the g4 wallet key or call setSettlementOracle."
+                            ),
+                        )
                     onchain_tx_hash = await escrow_client.settle_task_escrow(
                         oracle_account=oracle_acct,
                         task_id=escrow.escrow_identifier,
                         proof_hash=proof_hash,
                     )
+        except HTTPException:
+            raise
         except Exception as exc:
             raise HTTPException(
                 status_code=502,
