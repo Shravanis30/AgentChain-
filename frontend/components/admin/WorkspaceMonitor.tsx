@@ -27,6 +27,10 @@ export function WorkspaceMonitor() {
 
   useEffect(() => {
     fetchWorkspaces();
+    const timer = setInterval(() => {
+      void fetchWorkspaces(true);
+    }, 10000);
+    return () => clearInterval(timer);
   }, [fetchWorkspaces]);
 
   const handleForceStop = async (wsId: string) => {
@@ -184,11 +188,11 @@ export function WorkspaceMonitor() {
                     <div className="flex items-center space-x-2">
                       <div className="w-20 bg-slate-200 dark:bg-slate-800 h-2 rounded-full overflow-hidden">
                         <div
-                          className={`h-full ${ws.cpuPercent > 80 ? 'bg-rose-500' : 'bg-cyan-500'}`}
-                          style={{ width: `${ws.cpuPercent}%` }}
+                          className={`h-full transition-all duration-300 ${ws.cpuPercent > 80 ? 'bg-rose-500' : 'bg-cyan-500'}`}
+                          style={{ width: `${Math.min(100, Math.max(0, ws.cpuPercent))}%` }}
                         />
                       </div>
-                      <span className="font-bold text-slate-900 dark:text-white">{ws.cpuPercent}%</span>
+                      <span className="font-bold text-slate-900 dark:text-white">{ws.cpuPercent.toFixed(1)}%</span>
                     </div>
                   </td>
 

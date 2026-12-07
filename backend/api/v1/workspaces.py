@@ -22,6 +22,7 @@ from backend.db.models import (
 from backend.auth_service.rbac import get_current_user
 from backend.config import settings
 from backend.workspaces.lifecycle import lifecycle_manager, TIER_RESOURCE_LIMITS
+from backend.workspaces.poller import refresh_workspace_telemetry
 from backend.workspaces.docker_client import is_docker_available
 from backend.build_engine.queue import build_queue
 
@@ -177,6 +178,7 @@ async def create_workspace(
         if not docker_ok and settings.WORKSPACE_CLOUD_FALLBACK and settings.ENVIRONMENT != "testing":
             ws_obj.docker_container_id = f"cloud-{ws_id[:12]}"
             ws_obj.status = "RUNNING"
+            ws_obj.cpu_usage_percent = lifecycle_manager.sample_host_cpu_percent()
             ws_obj.uptime_seconds = 1
             await db.commit()
             await db.refresh(ws_obj)
@@ -193,6 +195,7 @@ async def create_workspace(
 
                 ws_obj.docker_container_id = container_data["container_id"]
                 ws_obj.status = "RUNNING"
+                ws_obj.cpu_usage_percent = lifecycle_manager.sample_host_cpu_percent()
                 await db.commit()
                 await db.refresh(ws_obj)
 
@@ -391,9 +394,10 @@ async def get_my_workspaces(
     stmt = select(WorkspaceContainer).where(WorkspaceContainer.owner_id == current_user.id).order_by(WorkspaceContainer.created_at.desc())
     res = await db.execute(stmt)
     workspaces = res.scalars().all()
+    await refresh_workspace_telemetry(db, list(workspaces))
 
     output = []
-    has_updates = False
+    has_updates = any(w.status == "RUNNING" for w in workspaces)
 
     for w in workspaces:
         # Reconcile status with real container if supposedly running

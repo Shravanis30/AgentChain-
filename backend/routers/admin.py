@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
+from sqlalchemy.orm import selectinload
 
 from backend.db.session import get_db
 from backend.db.models import (
@@ -367,14 +368,30 @@ async def get_admin_overview_stats(session: AsyncSession = Depends(get_db)):
 @router.get("/workspaces", dependencies=[Depends(require_permission("admin:users"))])
 async def list_admin_workspaces(session: AsyncSession = Depends(get_db)):
     """Lists real global workspace containers from database for administrative monitoring."""
-    stmt = select(WorkspaceContainer).order_by(WorkspaceContainer.created_at.desc()).limit(100)
+    from backend.workspaces.poller import refresh_workspace_telemetry
+
+    stmt = (
+        select(WorkspaceContainer)
+        .options(selectinload(WorkspaceContainer.owner).selectinload(User.wallets))
+        .order_by(WorkspaceContainer.created_at.desc())
+        .limit(100)
+    )
     res = await session.execute(stmt)
-    workspaces = res.scalars().all()
+    workspaces = list(res.scalars().all())
+    await refresh_workspace_telemetry(session, workspaces)
+    await session.commit()
 
     results = []
     for w in workspaces:
         agent_name = w.agent.name if w.agent else f"Workspace {w.id[:8]}"
-        tenant_email = w.owner.email if w.owner and w.owner.email else "user@platform.io"
+        if w.owner and w.owner.email:
+            tenant_email = w.owner.email
+        elif w.owner and w.owner.full_name:
+            tenant_email = w.owner.full_name
+        elif w.owner and getattr(w.owner, "wallets", None):
+            tenant_email = w.owner.wallets[0].address
+        else:
+            tenant_email = "SIWE Tenant"
         uptime_hours = round(w.uptime_seconds / 3600, 1)
 
         results.append({

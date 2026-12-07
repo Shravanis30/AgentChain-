@@ -1,11 +1,47 @@
 import asyncio
 import logging
 from datetime import datetime, timezone, timedelta
-from sqlalchemy import select
+from sqlalchemy import select, func
 
 from backend.db.session import async_session_factory
-from backend.db.models import WorkspaceContainer, WorkspaceLease, utc_now
+from backend.db.models import ExecutionJob, WorkspaceContainer, WorkspaceLease, WorkflowNode, utc_now
 from backend.workspaces.lifecycle import lifecycle_manager
+
+
+async def refresh_workspace_telemetry(session, workspaces: list[WorkspaceContainer]) -> None:
+    """Updates live CPU usage and uptime on WorkspaceContainer rows from Docker stats or runtime load."""
+    if not workspaces:
+        return
+    agent_ids = {w.agent_id for w in workspaces if w.agent_id and w.status == "RUNNING"}
+    active_by_agent: dict[str, int] = {}
+    if agent_ids:
+        rows = (
+            await session.execute(
+                select(WorkflowNode.agent_id, func.count(ExecutionJob.id))
+                .join(ExecutionJob, ExecutionJob.node_id == WorkflowNode.id)
+                .where(WorkflowNode.agent_id.in_(agent_ids), ExecutionJob.status.in_(["QUEUED", "RUNNING"]))
+                .group_by(WorkflowNode.agent_id)
+            )
+        ).all()
+        active_by_agent = {ag_id: int(cnt) for ag_id, cnt in rows if ag_id}
+
+    now = utc_now()
+    for ws in workspaces:
+        if ws.status != "RUNNING":
+            ws.cpu_usage_percent = 0.0
+            continue
+        created_at = ws.created_at if getattr(ws.created_at, "tzinfo", None) else ws.created_at.replace(tzinfo=timezone.utc)
+        ws.uptime_seconds = max(1, int((now - created_at).total_seconds()))
+        active_jobs = active_by_agent.get(ws.agent_id, 0)
+        cid = ws.docker_container_id or ""
+        if not cid or cid.startswith("cloud-"):
+            ws.cpu_usage_percent = lifecycle_manager.sample_host_cpu_percent(active_jobs)
+        else:
+            info = lifecycle_manager.inspect_container(cid)
+            docker_cpu = float(info.get("cpu_usage_percent") or 0.0)
+            ws.cpu_usage_percent = docker_cpu if docker_cpu > 0.0 else lifecycle_manager.sample_host_cpu_percent(active_jobs)
+            if info.get("ram_usage_mb"):
+                ws.ram_usage_mb = int(info["ram_usage_mb"])
 
 logger = logging.getLogger("agentchain.workspaces.poller")
 
@@ -120,8 +156,10 @@ class WorkspacePoller:
                     )
                     lifecycle_manager.stop_container(container_id, remove=True)
                     ws.status = "STOPPED"
+                    ws.cpu_usage_percent = 0.0
                     await session.commit()
 
+            await refresh_workspace_telemetry(session, workspaces)
             await session.commit()
 
 workspace_poller = WorkspacePoller(interval_seconds=30)

@@ -747,3 +747,62 @@ async def test_demo_topup_respects_production_opt_in_flag(client_and_session, mo
     # Verify PostgreSQL-safe column length for composite reference_id strings (topup:uuid:hex, dag-settle:uuid)
     from backend.db.models import LedgerEntry
     assert LedgerEntry.__table__.c.reference_id.type.length >= 128
+
+
+@pytest.mark.asyncio
+async def test_admin_workspaces_live_cpu_and_tenant_identity(client_and_session):
+    from sqlalchemy import select
+    from backend.db.models import Agent, Role, User, UserRole, Wallet, WorkspaceContainer
+
+    client, session = client_and_session
+    role_admin = (await session.execute(select(Role).where(Role.name == "SUPER_ADMIN"))).scalar_one()
+    role_owner = (await session.execute(select(Role).where(Role.name == "AGENT_OWNER"))).scalar_one()
+
+    admin = User(email="ws-admin@agentchain.ai", full_name="WS Admin")
+    siwe_tenant = User(full_name="Payal Salunkhe")
+    session.add_all([admin, siwe_tenant])
+    await session.flush()
+
+    session.add_all([
+        UserRole(user_id=admin.id, role_id=role_admin.id),
+        UserRole(user_id=siwe_tenant.id, role_id=role_owner.id),
+        Wallet(user_id=siwe_tenant.id, address="0x" + "7" * 40, chain_id=80002, is_primary=True, is_verified=True),
+    ])
+    ag = Agent(owner_id=siwe_tenant.id, name="Research Synthesis Agent", slug="research-ws-cpu", description="Desc", category="research", status="PUBLISHED")
+    session.add(ag)
+    await session.flush()
+
+    ws_running = WorkspaceContainer(
+        id="ws-live-running-1",
+        owner_id=siwe_tenant.id,
+        agent_id=ag.id,
+        docker_container_id="cloud-live-123",
+        resource_tier="MEDIUM",
+        pricing_mode="PER_HOUR",
+        rate_usdc=5.0,
+        status="RUNNING",
+        cpu_usage_percent=0.0,
+        ram_usage_mb=1024,
+    )
+    ws_err = WorkspaceContainer(
+        id="ws-live-err-2",
+        owner_id=siwe_tenant.id,
+        agent_id=ag.id,
+        docker_container_id="cloud-err-456",
+        resource_tier="MEDIUM",
+        pricing_mode="PER_HOUR",
+        rate_usdc=5.0,
+        status="ERROR",
+        cpu_usage_percent=12.0,
+        ram_usage_mb=1024,
+    )
+    session.add_all([ws_running, ws_err])
+    await session.commit()
+
+    admin_headers = {"Authorization": f"Bearer {auth_service.create_access_token(admin.id, admin.email, roles=['SUPER_ADMIN'])}"}
+    resp = await client.get("/api/v1/admin/workspaces", headers=admin_headers)
+    assert resp.status_code == 200
+    rows = {r["id"]: r for r in resp.json()}
+    assert rows["ws-live-running-1"]["cpuPercent"] > 0.0
+    assert rows["ws-live-err-2"]["cpuPercent"] == 0.0
+    assert rows["ws-live-running-1"]["tenantEmail"] == "Payal Salunkhe"
