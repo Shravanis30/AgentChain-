@@ -624,6 +624,7 @@ export default function AgentProfilePage() {
                         const oracleMatch = releaseNotice.match(/SETTLEMENT_ORACLE_PRIVATE_KEY \((0x[a-fA-F0-9]{40})\)/);
                         const ownerMatch = releaseNotice.match(/owner (0x[a-fA-F0-9]{40})/);
                         if (!oracleMatch || !ownerMatch) return null;
+                        if (!address || address.toLowerCase() !== ownerMatch[1].toLowerCase()) return null;
                         return (
                           <button
                             type="button"
@@ -633,7 +634,7 @@ export default function AgentProfilePage() {
                           >
                             {authorizingOracle
                               ? 'Authorizing Oracle on Polygon Amoy...'
-                              : `Authorize Oracle ${oracleMatch[1].slice(0, 8)}... (Owner ${ownerMatch[1].slice(0, 8)}...)`}
+                              : `Authorize Oracle ${oracleMatch[1].slice(0, 8)}...`}
                           </button>
                         );
                       })()}

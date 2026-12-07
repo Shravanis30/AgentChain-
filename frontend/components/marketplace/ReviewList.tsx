@@ -67,7 +67,9 @@ export function ReviewList({ reviews, rating, totalReviews }: ReviewListProps) {
                 <div className="flex items-center space-x-2 text-xs font-mono text-slate-600 dark:text-slate-300">
                   <UserCheck className="w-4 h-4 text-emerald-500" />
                   <span className="font-bold">
-                    {rev.reviewer_address
+                    {rev.reviewer_name
+                      ? rev.reviewer_name
+                      : rev.reviewer_address
                       ? `${rev.reviewer_address.slice(0, 6)}...${rev.reviewer_address.slice(-4)}`
                       : `User ${rev.reviewer_id.slice(-6)}`}
                   </span>

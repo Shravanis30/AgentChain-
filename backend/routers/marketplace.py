@@ -157,6 +157,15 @@ async def get_marketplace_agent_profile(
         None,
     )
     owner_name, owner_address = _resolve_owner_identity(agent.owner)
+    reviewer_ids = {r.reviewer_id for r in agent.reviews if r.reviewer_id}
+    reviewers_by_id: Dict[str, User] = {}
+    if reviewer_ids:
+        rev_users = (
+            await session.execute(
+                select(User).options(selectinload(User.wallets)).where(User.id.in_(reviewer_ids))
+            )
+        ).scalars().all()
+        reviewers_by_id = {u.id: u for u in rev_users}
 
     return {
         "id": agent.id,
@@ -184,6 +193,8 @@ async def get_marketplace_agent_profile(
                 "rating": r.rating,
                 "review_text": r.review_text,
                 "reviewer_id": r.reviewer_id,
+                "reviewer_name": _resolve_owner_identity(reviewers_by_id.get(r.reviewer_id))[0],
+                "reviewer_address": _resolve_owner_identity(reviewers_by_id.get(r.reviewer_id))[1],
                 "created_at": r.created_at.isoformat()
             }
             for r in agent.reviews

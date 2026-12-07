@@ -116,3 +116,9 @@ async def test_review_requires_verified_completed_task(session: AsyncSession):
     )
     assert proof_res["status"] == "success"
     assert proof_res["rating"] == 4
+
+    agent_id = agent.id
+    session.expire_all()
+    profile = await get_marketplace_agent_profile(agent_id=agent_id, session=session)
+    assert len(profile["reviews"]) == 2
+    assert profile["reviews"][0]["reviewer_name"] == "Buyer User"

@@ -25,7 +25,8 @@ export interface MarketplaceReview {
   rating: number;
   review_text: string | null;
   reviewer_id: string;
-  reviewer_address?: string;
+  reviewer_name?: string | null;
+  reviewer_address?: string | null;
   created_at: string;
 }
 
