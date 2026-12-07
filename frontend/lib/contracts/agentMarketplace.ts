@@ -95,6 +95,27 @@ export const AGENT_MARKETPLACE_ABI = [
     type: 'function',
   },
   {
+    inputs: [{ name: '_newOracle', type: 'address' }],
+    name: 'setSettlementOracle',
+    outputs: [],
+    stateMutability: 'nonpayable',
+    type: 'function',
+  },
+  {
+    inputs: [],
+    name: 'settlementOracle',
+    outputs: [{ name: '', type: 'address' }],
+    stateMutability: 'view',
+    type: 'function',
+  },
+  {
+    inputs: [],
+    name: 'owner',
+    outputs: [{ name: '', type: 'address' }],
+    stateMutability: 'view',
+    type: 'function',
+  },
+  {
     anonymous: false,
     inputs: [
       { indexed: true, name: 'agentId', type: 'bytes32' },

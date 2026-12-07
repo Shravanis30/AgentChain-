@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth } from '@/hooks/useAuth';
 import { Star, Send, ShieldCheck, Lock } from 'lucide-react';
 import { submitAgentReview } from '@/lib/api/marketplace';
+import { api } from '@/lib/api-client';
 import Link from 'next/link';
 
 interface ReviewFormProps {
@@ -16,9 +17,28 @@ export function ReviewForm({ agentId, onReviewSubmitted }: ReviewFormProps) {
   const [rating, setRating] = useState<number>(5);
   const [reviewText, setReviewText] = useState<string>('');
   const [taskId, setTaskId] = useState<string>('');
+  const [completedTasks, setCompletedTasks] = useState<Array<{ id: string; title: string; proof_of_task_hash?: string | null; completed_at?: string | null }>>([]);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isAuthenticated || !agentId) return;
+    let active = true;
+    api.listTasks(agentId)
+      .then((rows) => {
+        if (!active || !Array.isArray(rows)) return;
+        const done = rows.filter((t) => t.status === 'COMPLETED');
+        setCompletedTasks(done);
+        if (done.length > 0) {
+          setTaskId((prev) => prev || done[0].id);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [agentId, isAuthenticated]);
 
   if (!isAuthenticated) {
     return (
@@ -114,16 +134,31 @@ export function ReviewForm({ agentId, onReviewSubmitted }: ReviewFormProps) {
         </div>
       </div>
 
-      {/* Task ID Input */}
-      <div className="space-y-1">
+      {/* Task ID / Proof Selector */}
+      <div className="space-y-1.5">
         <label className="text-xs font-mono text-slate-600 dark:text-slate-400 font-semibold">
-          Completed Task ID (Proof of Execution)
+          Completed Task ID or Execution Proof
         </label>
+        {completedTasks.length > 0 && (
+          <select
+            value={completedTasks.some((t) => t.id === taskId) ? taskId : ''}
+            onChange={(e) => {
+              if (e.target.value) setTaskId(e.target.value);
+            }}
+            className="w-full px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white text-xs font-mono focus:outline-none focus:ring-2 focus:ring-cyan-500/50"
+          >
+            {completedTasks.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.title} ({t.id.slice(0, 8)}...)
+              </option>
+            ))}
+          </select>
+        )}
         <input
           type="text"
           value={taskId}
           onChange={(e) => setTaskId(e.target.value)}
-          placeholder="e.g. task-8f3a-4b21"
+          placeholder="Paste Task UUID or Execution Proof hash (0x...)"
           required
           className="w-full px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white text-xs font-mono focus:outline-none focus:ring-2 focus:ring-cyan-500/50"
         />

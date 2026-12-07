@@ -29,10 +29,13 @@ import {
   Wallet,
 } from 'lucide-react';
 import Link from 'next/link';
+import { useAccount, usePublicClient, useWriteContract } from 'wagmi';
 import { useINR } from '@/lib/currency';
 import { CurrencyDisclaimer } from '@/components/common/CurrencyDisclaimer';
 import { AgentSubscriptionStatus, api } from '@/lib/api-client';
 import { useAuth } from '@/hooks/useAuth';
+import { AGENT_MARKETPLACE_ABI, AGENT_MARKETPLACE_ADDRESS } from '@/lib/contracts/agentMarketplace';
+import { amoyGasOverrides, settlementChain } from '@/lib/wagmi-config';
 
 import { HireAgentModal } from '@/components/marketplace/HireAgentModal';
 import { RentalCheckoutModal } from '@/components/dashboard/RentalCheckoutModal';
@@ -57,10 +60,15 @@ export default function AgentProfilePage() {
   const [isTesting, setIsTesting] = useState<boolean>(false);
 
   const { isAuthenticated } = useAuth();
+  const { address } = useAccount();
+  const publicClient = usePublicClient({ chainId: settlementChain.id });
+  const { writeContractAsync } = useWriteContract();
   const [subscription, setSubscription] = useState<AgentSubscriptionStatus | null>(null);
   const [remainingSeconds, setRemainingSeconds] = useState<number>(0);
   const [releasingEscrowId, setReleasingEscrowId] = useState<string | null>(null);
   const [releaseNotice, setReleaseNotice] = useState<string | null>(null);
+  const [releaseIsError, setReleaseIsError] = useState<boolean>(false);
+  const [authorizingOracle, setAuthorizingOracle] = useState<boolean>(false);
 
   const { formattedINR } = useINR(agent?.price_per_call_usdc);
 
@@ -128,6 +136,7 @@ export default function AgentProfilePage() {
   const handleReleaseToOwner = async (escrowId: string) => {
     setReleasingEscrowId(escrowId);
     setReleaseNotice(null);
+    setReleaseIsError(false);
     try {
       const res = await api.releaseEscrow(escrowId);
       setReleaseNotice(
@@ -135,9 +144,39 @@ export default function AgentProfilePage() {
       );
       await loadSubscription();
     } catch (err) {
+      setReleaseIsError(true);
       setReleaseNotice(err instanceof Error ? err.message : 'Unable to send locked escrow to owner.');
     } finally {
       setReleasingEscrowId(null);
+    }
+  };
+
+  const handleAuthorizeOracleOnChain = async (oracleAddress: `0x${string}`, ownerAddress: string) => {
+    if (!address || address.toLowerCase() !== ownerAddress.toLowerCase()) {
+      setReleaseIsError(true);
+      setReleaseNotice(`Switch MetaMask to contract owner ${ownerAddress} first, then click Authorize Oracle.`);
+      return;
+    }
+    setAuthorizingOracle(true);
+    try {
+      const hash = await writeContractAsync({
+        address: AGENT_MARKETPLACE_ADDRESS,
+        abi: AGENT_MARKETPLACE_ABI,
+        functionName: 'setSettlementOracle',
+        args: [oracleAddress],
+        chainId: settlementChain.id,
+        ...amoyGasOverrides(settlementChain.id),
+      });
+      if (publicClient) {
+        await publicClient.waitForTransactionReceipt({ hash });
+      }
+      setReleaseIsError(false);
+      setReleaseNotice(`Authorized ${oracleAddress.slice(0, 10)}... on-chain (Tx ${hash.slice(0, 10)}...). Switch back to your buyer account and click Send to Owner.`);
+    } catch (err) {
+      setReleaseIsError(true);
+      setReleaseNotice(err instanceof Error ? err.message : 'Failed to update settlementOracle on-chain.');
+    } finally {
+      setAuthorizingOracle(false);
     }
   };
 
@@ -577,9 +616,28 @@ export default function AgentProfilePage() {
                   )}
 
                   {releaseNotice && (
-                    <p className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 break-words">
-                      {releaseNotice}
-                    </p>
+                    <div className="space-y-2">
+                      <p className={`text-[11px] font-mono break-words ${releaseIsError ? 'text-rose-500' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                        {releaseNotice}
+                      </p>
+                      {releaseIsError && releaseNotice.includes('not authorized') && (() => {
+                        const oracleMatch = releaseNotice.match(/SETTLEMENT_ORACLE_PRIVATE_KEY \((0x[a-fA-F0-9]{40})\)/);
+                        const ownerMatch = releaseNotice.match(/owner (0x[a-fA-F0-9]{40})/);
+                        if (!oracleMatch || !ownerMatch) return null;
+                        return (
+                          <button
+                            type="button"
+                            disabled={authorizingOracle}
+                            onClick={() => handleAuthorizeOracleOnChain(oracleMatch[1] as `0x${string}`, ownerMatch[1])}
+                            className="w-full px-3 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-mono font-bold disabled:opacity-50"
+                          >
+                            {authorizingOracle
+                              ? 'Authorizing Oracle on Polygon Amoy...'
+                              : `Authorize Oracle ${oracleMatch[1].slice(0, 8)}... (Owner ${ownerMatch[1].slice(0, 8)}...)`}
+                          </button>
+                        );
+                      })()}
+                    </div>
                   )}
                 </div>
               ) : (

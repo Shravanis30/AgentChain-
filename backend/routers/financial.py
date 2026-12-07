@@ -189,7 +189,9 @@ async def release_locked_escrow_to_owner(
             oracle_acct = transaction_service.get_oracle_account()
             if oracle_acct is not None:
                 onchain = await escrow_client.get_escrow_details(escrow.escrow_identifier)
-                if onchain.get("status") == "LOCKED":
+                if onchain.get("status") == "SETTLED":
+                    onchain_tx_hash = escrow.settlement_tx_hash
+                elif onchain.get("status") == "LOCKED":
                     contract = escrow_client.get_escrow_contract()
                     onchain_oracle = (await contract.functions.settlementOracle().call()).lower()
                     onchain_owner = (await contract.functions.owner().call()).lower()

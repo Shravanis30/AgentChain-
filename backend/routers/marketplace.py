@@ -2,7 +2,7 @@ from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, desc, asc
+from sqlalchemy import select, func, desc, asc, or_
 from sqlalchemy.orm import selectinload
 
 from backend.db.session import get_db
@@ -216,11 +216,15 @@ async def submit_verified_review(
             detail="Conflict of interest: Agent owners cannot submit reviews for their own agents."
         )
 
-    # Verified Purchase Check: User must have completed a task using this agent!
+    # Verified Purchase Check: Accept either the Task UUID or its Proof-of-Task hash!
+    task_ref = (req.task_id or "").strip()
     stmt_task = select(Task).where(
-        Task.id == req.task_id,
         Task.created_by == user.id,
-        Task.status == "COMPLETED"
+        Task.status == "COMPLETED",
+        or_(
+            Task.id == task_ref,
+            func.lower(Task.proof_of_task_hash) == task_ref.lower(),
+        ),
     )
     res_task = await session.execute(stmt_task)
     task = res_task.scalar_one_or_none()
@@ -228,7 +232,7 @@ async def submit_verified_review(
     if not task:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Verified purchase required: You must have a COMPLETED task associated with this task_id to leave a review."
+            detail="Verified purchase required: You must have a COMPLETED task associated with this task_id or proof hash to leave a review."
         )
 
     review = AgentReview(

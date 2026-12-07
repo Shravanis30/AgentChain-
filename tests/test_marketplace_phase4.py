@@ -95,3 +95,24 @@ async def test_review_requires_verified_completed_task(session: AsyncSession):
     )
     assert review_res["status"] == "success"
     assert review_res["rating"] == 5
+
+    # Attempt 4: Buyer reviewing with proof_of_task_hash (0x...) ALSO succeeds
+    proof_task = Task(
+        id="completed-task-proof-456",
+        created_by=buyer.id,
+        title="Proof Hash Task",
+        user_prompt="Prompt",
+        status="COMPLETED",
+        proof_of_task_hash="0x" + "c0" * 32,
+    )
+    session.add(proof_task)
+    await session.commit()
+
+    proof_res = await submit_verified_review(
+        agent_id=agent.id,
+        req=PostReviewSchema(rating=4, review_text="Verified via proof hash!", task_id=("0x" + "C0" * 32)),
+        user=buyer,
+        session=session,
+    )
+    assert proof_res["status"] == "success"
+    assert proof_res["rating"] == 4
